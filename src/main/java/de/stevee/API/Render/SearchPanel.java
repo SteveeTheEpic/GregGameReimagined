@@ -5,13 +5,17 @@ import com.googlecode.lanterna.gui2.*;
 import de.stevee.API.Render.UI.Component.HoverActionListBox;
 
 import java.util.*;
+import java.util.function.BiConsumer;
 
 import static de.stevee.Utils.InventoryUtils.getMatches;
 
 public class SearchPanel<T> {
     private final Panel root;
+    private final Panel footer = new Panel(new LinearLayout(Direction.VERTICAL));
     private final TextBox search;
     private final HoverActionListBox results;
+    private Component resultsArea;
+    private final List<BiConsumer<Integer, String>> listeners = new ArrayList<>();
 
     private ArrayList<T> all = new ArrayList<>();
     private ArrayList<String> filtered = new ArrayList<>();
@@ -29,8 +33,10 @@ public class SearchPanel<T> {
             filtered.add(s.toString());
         });
 
-        root.addComponent(search.withBorder(Borders.singleLine("Search")), BorderLayout.Location.TOP);
-        root.addComponent(results.withBorder(Borders.singleLine(title)), BorderLayout.Location.CENTER);
+        root.addComponent(search.withBorder(Borders.singleLine("Search — Tab to focus")), BorderLayout.Location.TOP);
+        resultsArea = results.withBorder(Borders.singleLine(title));
+        root.addComponent(resultsArea, BorderLayout.Location.CENTER);
+        root.addComponent(footer, BorderLayout.Location.BOTTOM);
 
         recalculateResult();
     }
@@ -55,30 +61,76 @@ public class SearchPanel<T> {
         return root;
     }
 
+    protected final void replaceResultsArea(Component replacement) {
+        root.removeComponent(resultsArea);
+        resultsArea = Objects.requireNonNull(replacement);
+        root.addComponent(resultsArea, BorderLayout.Location.CENTER);
+    }
+
     private void applyFilter(String string) {
+        String selected = getSelectedLabel();
         filtered.clear();
-        ArrayList<String> matches = getMatches(all, string == null || string.isBlank() ? "" : string);
-
-        filtered.addAll(matches);
-
-        recalculateResult();
+        if (string == null || string.isBlank()) {
+            filtered.addAll(all.stream().map(Object::toString).toList());
+        } else {
+            ArrayList<String> matches = getMatches(all, string);
+            filtered.addAll(matches);
+        }
+        recalculateResult(selected);
     }
 
     public HoverActionListBox getResults() {
         return results;
     }
 
+    public TextBox getSearchBox() { return search; }
+
+    public void addFooterComponent(Component component) {
+        footer.addComponent(component);
+    }
+
+    public void setItems(List<T> labels) {
+        all.clear();
+        all.addAll(labels);
+        applyFilter(search.getText());
+    }
+
     public void recalculateResult() {
+        recalculateResult(getSelectedLabel());
+    }
+
+    private void recalculateResult(String selected) {
         results.clearItems();
         List<String> r = filtered.stream().toList();
 
         for (String l : r) {
             addResult(l);
         }
+        int selectedIndex = selected == null ? -1 : filtered.indexOf(selected);
+        if (selectedIndex >= 0) results.setSelectedIndex(selectedIndex);
+        notifyListeners();
     }
 
-    public void addListener(HoverActionListBox.Listener listener) {
-        results.addListener(listener);
+    protected String getSelectedLabel() {
+        int index = results.getSelectedIndex();
+        return index >= 0 && index < filtered.size() ? filtered.get(index) : null;
+    }
+
+    protected void selectLabel(String label) {
+        int index = label == null ? -1 : filtered.indexOf(label);
+        if (index >= 0) results.setSelectedIndex(index);
+    }
+
+    public void addListener(BiConsumer<Integer, String> listener) {
+        listeners.add(listener);
+        results.addListener(index -> listener.accept(index,
+                index >= 0 && index < filtered.size() ? filtered.get(index) : null));
+    }
+
+    private void notifyListeners() {
+        int index = results.getSelectedIndex();
+        String label = index >= 0 && index < filtered.size() ? filtered.get(index) : null;
+        listeners.forEach(listener -> listener.accept(index, label));
     }
 
     public void addResult(String t) {

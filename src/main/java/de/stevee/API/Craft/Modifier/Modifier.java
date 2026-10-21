@@ -1,7 +1,11 @@
 package de.stevee.API.Craft.Modifier;
 
-import de.stevee.API.Craft.Craft;
-
+/** A machine modifier. Modifiers are applied to a machine's calculated stats,
+ * never directly to a recipe, so the same recipe can safely run on different machines. */
 public interface Modifier {
-    void apply(Craft craft);
+    void modify(ModifierStats stats);
+
+    default String getName() {
+        return getClass().getSimpleName();
+    }
 }

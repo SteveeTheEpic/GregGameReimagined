@@ -3,9 +3,9 @@ package de.stevee.Windows.Panels;
 import com.googlecode.lanterna.gui2.*;
 import com.googlecode.lanterna.input.KeyStroke;
 import com.googlecode.lanterna.input.KeyType;
+import de.stevee.API.Render.UI.Component.HoverActionListBox;
 
-public class SidePanel extends ActionListBox {
-    private final Label header = new Label("Actions");
+public class SidePanel extends HoverActionListBox {
     public SidePanel() {
         super();
     }

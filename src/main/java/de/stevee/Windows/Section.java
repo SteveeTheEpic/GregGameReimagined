@@ -2,11 +2,14 @@ package de.stevee.Windows;
 
 public enum Section {
     FARM("Farm"),
-    CRAFT("Craft"),
+    QUESTBOOK("Questbook"),
+    CRAFT("Crafts"),
     PROCESS("Process"),
     INVENTORY("Inventory"),
     ENERGY("Energy"),
     MACHINES("Machines"),
+    SAVES("Save Slots"),
+    AUTOCRAFT("Auto Crafting"),
     QUIT("Quit");
 
     private final String title;

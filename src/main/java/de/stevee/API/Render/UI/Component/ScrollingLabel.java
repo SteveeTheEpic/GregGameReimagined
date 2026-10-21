@@ -9,7 +9,6 @@ import com.googlecode.lanterna.gui2.AbstractComponent;
 import com.googlecode.lanterna.gui2.ComponentRenderer;
 import com.googlecode.lanterna.gui2.TextGUIGraphics;
 import de.stevee.Utils.Lists;
-
 import java.util.EnumSet;
 import java.util.List;
 
@@ -31,7 +30,7 @@ public class ScrollingLabel extends AbstractComponent<ScrollingLabel> {
         this.foregroundColor = null;
         this.backgroundColor = null;
         this.additionalStyles = EnumSet.noneOf(SGR.class);
-        Lists.scrolling_labels.add(this);
+        Lists.registerScrollingLabel(this);
         setText(text);
     }
 
@@ -102,29 +101,8 @@ public class ScrollingLabel extends AbstractComponent<ScrollingLabel> {
                 if (component.lines == null || component.lines.length == 0) return;
 
 
-                String line = component.lines[0];
-                int textWidth = TerminalTextUtils.getColumnWidth(line);
                 int areaWidth = graphics.getSize().getColumns();
-
-                if (!component.scrolling || textWidth <= areaWidth) {
-                    graphics.putString(0, 0, line);
-                    return;
-                }
-
-                if (component.inPause) {
-                    return;  // Blank pause
-                }
-
-                // Smooth scroll-in from right (negative offset = offscreen right)
-                int displayStart = component.scrollOffset;
-
-                for (int i = 0; i < areaWidth; i++) {
-                    int charIndex = displayStart + i;
-                    if (charIndex >= 0 && charIndex < textWidth) {
-                        graphics.putString(i, 0, String.valueOf(line.charAt(charIndex)));
-                    }
-                    // else: empty space (left side during scroll-in, right side during scroll-out)
-                }
+                graphics.putString(0, 0, component.getVisibleText(areaWidth));
             }
         };
     }
@@ -180,60 +158,61 @@ public class ScrollingLabel extends AbstractComponent<ScrollingLabel> {
 
     // TODO: Fix this crap
     public String getVisibleText() {
+        return getVisibleText(labelWidth != null ? labelWidth : 40);
+    }
+
+    public String getVisibleText(int requestedWidth) {
         if (lines == null || lines.length == 0) return "";
 
         String line = lines[0];
-        int areaWidth = labelWidth != null ? labelWidth : 40; // fallback width
+        int areaWidth = Math.max(0, requestedWidth);
+        if (areaWidth == 0) return "";
 
         if (!scrolling || TerminalTextUtils.getColumnWidth(line) <= areaWidth) {
-            return line;
+            return clipped(line, areaWidth);
         }
         if (inPause) {
             return " ".repeat(areaWidth); // blank during pause
         }
 
-        // The canonical way: walk code points, not chars, and count columns using Lanterna util
         int[] codePoints = line.codePoints().toArray();
         StringBuilder visible = new StringBuilder();
-        int currCol = 0;
         int logicalIndex = 0;
-
-        // Find the first code point whose display start matches scrollOffset (may be negative)
-        // Fill leading spaces if scrollOffset < 0
         int colPos = 0;
-        int startCol = Math.max(scrollOffset, 0); // the first visible column
-
-        // skip codepoints until we reach 'scrollOffset' columns
         while (logicalIndex < codePoints.length && colPos < scrollOffset) {
             char[] tmp = Character.toChars(codePoints[logicalIndex]);
             colPos += TerminalTextUtils.getColumnWidth(new String(tmp));
             logicalIndex++;
         }
-
-        // Now collect as many codepoints as fit in areaWidth columns, padding if needed
         int widthSoFar = 0;
-        // If scrolling in from right, fill space at left
         if (scrollOffset < 0) {
             int spaces = Math.min(areaWidth, -scrollOffset);
             visible.append(" ".repeat(spaces));
             widthSoFar += spaces;
         }
-
         while (widthSoFar < areaWidth && logicalIndex < codePoints.length) {
             String cpStr = new String(Character.toChars(codePoints[logicalIndex]));
             int cpWidth = TerminalTextUtils.getColumnWidth(cpStr);
-            // if adding would overflow, break
             if (widthSoFar + cpWidth > areaWidth) break;
             visible.append(cpStr);
             widthSoFar += cpWidth;
             logicalIndex++;
         }
-        // Fill in trailing spaces if not enough content
-        while (widthSoFar < areaWidth) {
-            visible.append(' ');
-            widthSoFar++;
-        }
+        visible.append(" ".repeat(areaWidth - widthSoFar));
 
         return visible.toString();
+    }
+
+    private static String clipped(String text, int maxWidth) {
+        StringBuilder result = new StringBuilder();
+        int width = 0;
+        for (int codePoint : text.codePoints().toArray()) {
+            String value = new String(Character.toChars(codePoint));
+            int codePointWidth = TerminalTextUtils.getColumnWidth(value);
+            if (width + codePointWidth > maxWidth) break;
+            result.append(value);
+            width += codePointWidth;
+        }
+        return result.toString();
     }
 }

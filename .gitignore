@@ -5,11 +5,20 @@ build/
 !**/src/test/**/build/
 .kotlin
 
+# Local project and user-specific configuration
+.idea/
+.vscode/
+.env
+.env.*
+
+# Local saves, logs, and backup archives
+/saves/
+*.sav
+*.sav.*
+*.log
+/GregGameReimagnedOG.zip
+
 ### IntelliJ IDEA ###
-.idea/modules.xml
-.idea/jarRepositories.xml
-.idea/compiler.xml
-.idea/libraries/
 *.iws
 *.iml
 *.ipr
@@ -35,9 +44,6 @@ bin/
 /dist/
 /nbdist/
 /.nb-gradle/
-
-### VS Code ###
-.vscode/
 
 ### Mac OS ###
 .DS_Store

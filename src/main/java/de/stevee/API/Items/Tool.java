@@ -1,19 +1,41 @@
 package de.stevee.API.Items;
 
-public class Tool extends Item{
-    public int prev_tier;
-    public int tier;
+import de.stevee.API.Progression.Progression.Tier;
+import de.stevee.API.Progression.Progression;
+import de.stevee.API.State.GameStateLock;
+
+import java.util.Objects;
+
+public class Tool extends Item {
+    private final Progression.Tier progressionTier;
 
     public Tool(String name, int tier) {
-        super(name);
-        this.tier = tier;
-        this.quantity = 1;
+        this(name, tierForOrdinal(tier));
     }
 
-    public void addTier(int tiers) {
-        this.tier += tiers;
+    public Tool(String name, Progression.Tier tier) {
+        this(name, tier, 1);
     }
-    public void setTier(int tier) {
-        this.tier = tier;
+
+    public Tool(String name, Progression.Tier tier, int initialQuantity) {
+        super(name);
+        if (initialQuantity < 0) throw new IllegalArgumentException("Initial tool quantity cannot be negative");
+        progressionTier = Objects.requireNonNull(tier);
+        this.quantity = initialQuantity;
+    }
+
+    public Progression.Tier getProgressionTier() {
+        synchronized (GameStateLock.LOCK) { return progressionTier; }
+    }
+
+    public int getTier() {
+        synchronized (GameStateLock.LOCK) { return progressionTier.ordinal(); }
+    }
+
+    private static Progression.Tier tierForOrdinal(int tier) {
+        if (tier < 0 || tier >= Progression.Tier.values().length) {
+            throw new IllegalArgumentException("Tool tier is out of range: " + tier);
+        }
+        return Progression.Tier.values()[tier];
     }
 }

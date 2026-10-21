@@ -4,45 +4,24 @@ import java.util.concurrent.*;
 
 public class Scheduler {
     public static final Scheduler scheduler = new Scheduler();
-    private final ScheduledExecutorService executor;
+    private final ScheduledExecutorService executor = Executors.newScheduledThreadPool(2);
 
-    public Scheduler() {
-        this.executor = Executors.newScheduledThreadPool(0);
-    }
-
-    /**
-     * Execute a task immediately
-     */
-    public void execute(Runnable task) {
-        executor.execute(task);
-    }
-
-    /**
-     * Execute a task after a delay
-     */
-    public void executeAfter(Runnable task, long delay, TimeUnit unit) {
-        executor.schedule(task, delay, unit);
-    }
-
-    /**
-     * Execute a task repeatedly at fixed intervals
-     */
+    public void execute(Runnable task) { executor.execute(task); }
+    public void executeAfter(Runnable task, long delay, TimeUnit unit) { executor.schedule(task, delay, unit); }
     public Future<?> executeAtFixedRate(Runnable task, long initialDelay, long period, TimeUnit unit) {
         return executor.scheduleAtFixedRate(task, initialDelay, period, unit);
     }
-
-    /**
-     * Execute a task repeatedly with fixed delay between executions
-     */
-    public void executeWithFixedDelay(Runnable task, long initialDelay, long delay, TimeUnit unit) {
-        executor.scheduleWithFixedDelay(task, initialDelay, delay, unit);
+    public ScheduledFuture<?> executeWithFixedDelay(Runnable task, long initialDelay, long delay, TimeUnit unit) {
+        return executor.scheduleWithFixedDelay(task, initialDelay, delay, unit);
     }
-
     public void shutdown() {
         executor.shutdown();
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) executor.shutdownNow();
+        } catch (InterruptedException exception) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
-
-    public boolean isTerminated() {
-        return executor.isTerminated();
-    }
+    public boolean isTerminated() { return executor.isTerminated(); }
 }

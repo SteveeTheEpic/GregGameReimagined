@@ -4,22 +4,15 @@ import de.stevee.API.Items.Item;
 import de.stevee.API.Items.Items;
 import de.stevee.API.Material.Material;
 
-import java.util.Objects;
+public final class MaterialUtils {
+    private MaterialUtils() {}
 
-import static de.stevee.API.Items.Items.Items_List;
-
-public class MaterialUtils {
-
-    /**
-     * @param flag
-     * @param material
-     * @return {@code  Items} if exists else {@code Items.None}
-     */
     public static Item getMaterial(Material.FLAGS flag, Material material) {
-        for (Item item : Items_List) {
-            if (Objects.equals(item.name, "%s %s".formatted(material.id(), flag.displayName()))) return item;
-        }
-
-        return Items.None;
+        if (material == null || flag == null) return Items.None;
+        String wanted = "%s %s".formatted(material.id(), flag.displayName());
+        return Items.Items_List.stream()
+                .filter(item -> item.name.equals(wanted))
+                .findFirst()
+                .orElse(Items.None);
     }
 }

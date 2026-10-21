@@ -1,34 +1,48 @@
 package de.stevee.Windows.Panels;
 
+import com.googlecode.lanterna.TextColor;
 import com.googlecode.lanterna.gui2.*;
 import de.stevee.API.Energy.Energy;
-import de.stevee.API.Render.DefaultPanel;
 
-public class EnergyPanel extends DefaultPanel {
-    private static Label energyHeader = new Label("");
-    private final ActionListBox list;
+/** Displays the finite EU buffer and generation rate. */
+public class EnergyPanel {
+    private final Panel root = new Panel(new BorderLayout());
+    private final Label stored = new Label("");
+    private final Label generation = new Label("");
+    private final Label free = new Label("");
+    private final Label voltage = new Label("");
+    private final Label transfer = new Label("");
 
     public EnergyPanel() {
-        super(energyHeader.getText());
-        energyHeader = new Label("Energy: %s".formatted(Energy.getStored()));
-        energyHeader.setLayoutData(BorderLayout.Location.TOP);
+        Label title = new Label("Energy Network");
+        title.setForegroundColor(TextColor.ANSI.CYAN_BRIGHT);
+        root.addComponent(title.withBorder(Borders.singleLine()), BorderLayout.Location.TOP);
 
-        list = new ActionListBox();
+        Panel info = new Panel(new LinearLayout(Direction.VERTICAL));
+        info.addComponent(stored);
+        info.addComponent(generation);
+        info.addComponent(free);
+        info.addComponent(voltage);
+        info.addComponent(transfer);
+        root.addComponent(info.withBorder(Borders.singleLine("EU")), BorderLayout.Location.CENTER);
 
-        getRoot().addComponent(energyHeader.withBorder(Borders.singleLine()), BorderLayout.Location.TOP);
-        getRoot().addComponent(list.withBorder(Borders.singleLine()), BorderLayout.Location.CENTER);
+        refresh();
     }
 
+    public Panel getRoot() { return root; }
     public void refresh() {
-        energyHeader = new Label("Energy: %s".formatted(Energy.getStored()));
+        stored.setText("Stored: %,d / %,d EU".formatted(Energy.getStored(), Energy.getCapacity()));
+        generation.setText("Generation: +%,d EU/t".formatted(Energy.getProduction()));
+        free.setText("Free capacity: %,d EU".formatted(Energy.getFreeCapacity()));
+        voltage.setText("Network voltage: %s (%s EU/packet)"
+                .formatted(Energy.getAvailableTier(), Energy.getAvailableTier().getVoltage()));
+        transfer.setText("Transfer limit: %,d EU/t (4 A)".formatted(Energy.getMaxDrawPerTick()));
+        stored.setForegroundColor(Energy.getStored() > 0 ? TextColor.ANSI.GREEN_BRIGHT : TextColor.ANSI.RED_BRIGHT);
+        generation.setForegroundColor(TextColor.ANSI.CYAN_BRIGHT);
+        free.setForegroundColor(TextColor.ANSI.YELLOW_BRIGHT);
+        voltage.setForegroundColor(TextColor.ANSI.YELLOW_BRIGHT);
+        transfer.setForegroundColor(TextColor.ANSI.YELLOW_BRIGHT);
+        root.invalidate();
     }
-
-    @Override
-    public Panel getRoot() {
-        return super.getRoot();
-    }
-
-    public void focusDefault() {
-        list.takeFocus();
-    }
+    public void focusDefault() { }
 }

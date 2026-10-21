@@ -198,7 +198,8 @@ public class CustomProgressBar extends AbstractComponent<CustomProgressBar> {
      * @return current progress of this progress bar expressed as a float from 0.0f to 1.0f.
      */
     public synchronized float getProgress() {
-        return (float) (value - min) / (float) max;
+        if (max == min) return value >= max ? 1.0f : 0.0f;
+        return Math.max(0.0f, Math.min(1.0f, (float) (value - min) / (float) (max - min)));
     }
 
     /**

@@ -1,26 +1,12 @@
 package de.stevee.API.Craft.Modifier;
 
-import de.stevee.API.Craft.Craft;
-import de.stevee.API.Items.Item;
+public class InputModifier implements Modifier {
+    private final double multiplier;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
-
-public class InputModifier implements Modifier{
-    private double multiplier = 0.8;
-    private final HashMap<Item, Integer> modified = new HashMap<>();
-
-    public InputModifier() {}
-    public InputModifier(double multiplier) {
-        this.multiplier = multiplier;
-    }
+    public InputModifier() { this(0.8); }
+    public InputModifier(double multiplier) { this.multiplier = Math.max(0.0, multiplier); }
+    public double getMultiplier() { return multiplier; }
 
     @Override
-    public void apply(Craft craft) {
-        for (Map.Entry<Item, Integer> pair : craft.getIngredients().entrySet()) {
-            modified.put(pair.getKey(), (int) (pair.getValue() * multiplier));
-        }
-        craft.setIngredients(modified);
-    }
+    public void modify(ModifierStats stats) { stats.multiplyInput(multiplier); }
 }

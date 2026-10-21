@@ -1,0 +1,80 @@
+package de.stevee.Windows;
+
+
+import de.stevee.API.Progression.Progression;
+import de.stevee.API.Items.Items;
+import de.stevee.API.Energy.Energy;
+import de.stevee.API.Machine.Machines;
+import de.stevee.API.Progression.Progression.Tier;
+import de.stevee.API.services.QuestService;
+import de.stevee.API.Quest.QuestTestState;
+import de.stevee.API.Registry.ContentBootstrap;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PanelAvailabilityTest {
+    @Test
+    void autoCraftingVisibilityRequiresTheActualTitaniumPatternMatrixItem() {
+        ContentBootstrap.initialize();
+        int originalQuantity = Items.TitaniumPatternMatrix.getQuantity();
+        var originalQuestState = QuestService.getInstance().snapshot();
+        try {
+            Items.TitaniumPatternMatrix.restoreQuantity(1);
+            QuestService.getInstance().restore(QuestTestState.withMatrixUnlocked());
+            Items.TitaniumPatternMatrix.restoreQuantity(0);
+            assertFalse(PanelAvailability.isAvailable(Section.AUTOCRAFT));
+
+            Items.TitaniumPatternMatrix.restoreQuantity(1);
+            assertTrue(PanelAvailability.isAvailable(Section.AUTOCRAFT));
+        } finally {
+            Items.TitaniumPatternMatrix.restoreQuantity(originalQuantity);
+            QuestService.getInstance().restore(originalQuestState);
+        }
+    }
+
+    @Test
+    void coreNavigationRemainsAvailableWithoutAdvancedProgression() {
+        ContentBootstrap.initialize();
+        for (Section section : new Section[] {
+                Section.FARM, Section.QUESTBOOK, Section.CRAFT, Section.INVENTORY,
+                Section.PROCESS, Section.SAVES, Section.QUIT
+        }) {
+            assertTrue(PanelAvailability.isAvailable(section), section.title());
+        }
+        assertEquals(PanelAvailability.Status.AVAILABLE, PanelAvailability.status(Section.PROCESS));
+    }
+
+    @Test
+    void energyPanelDistinguishesUndiscoveredFromTemporarilyEmptyNetworks() {
+        ContentBootstrap.initialize();
+        long originalEnergy = Energy.getStored();
+        var generators = Machines.GENERATORS.entrySet().stream()
+                .collect(java.util.stream.Collectors.toMap(java.util.Map.Entry::getKey,
+                        entry -> entry.getValue().getCount()));
+        var storage = Machines.ENERGY_STORAGE.entrySet().stream()
+                .collect(java.util.stream.Collectors.toMap(java.util.Map.Entry::getKey,
+                        entry -> entry.getValue().getCount()));
+        var originalQuestState = QuestService.getInstance().snapshot();
+        try {
+            QuestService.getInstance().restore(QuestTestState.through("main.first-generator"));
+            Machines.GENERATORS.values().forEach(machine -> machine.setCount(0));
+            Machines.ENERGY_STORAGE.values().forEach(machine -> machine.setCount(0));
+            Energy.setStored(1);
+            assertEquals(PanelAvailability.Status.HIDDEN, PanelAvailability.status(Section.ENERGY));
+            Energy.setStored(0);
+
+            Machines.GENERATORS.get(Progression.Tier.ULV).setCount(1);
+            assertEquals(PanelAvailability.Status.TEMPORARILY_UNAVAILABLE,
+                    PanelAvailability.status(Section.ENERGY));
+
+            Energy.setStored(1);
+            assertEquals(PanelAvailability.Status.AVAILABLE, PanelAvailability.status(Section.ENERGY));
+        } finally {
+            generators.forEach((tier, count) -> Machines.GENERATORS.get(tier).setCount(count));
+            storage.forEach((tier, count) -> Machines.ENERGY_STORAGE.get(tier).setCount(count));
+            Energy.setStored(originalEnergy);
+            QuestService.getInstance().restore(originalQuestState);
+        }
+    }
+}

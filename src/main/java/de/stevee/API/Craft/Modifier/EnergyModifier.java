@@ -1,21 +1,19 @@
 package de.stevee.API.Craft.Modifier;
 
-import de.stevee.API.Craft.Craft;
-
 public class EnergyModifier implements Modifier {
-    long constant = 0;
-    double multiplier = 0.8;
+    private final double multiplier;
+    private final long constant;
 
-    public EnergyModifier() {
-
-    }
+    public EnergyModifier() { this(0.8, 0); }
     public EnergyModifier(double multiplier, long constant) {
-        this.multiplier = multiplier;
+        this.multiplier = Math.max(0.0, multiplier);
         this.constant = constant;
     }
+    public double getMultiplier() { return multiplier; }
+    public long getConstant() { return constant; }
 
     @Override
-    public void apply(Craft craft) {
-        craft.setRequiredEnergy((long) (craft.requiredEnergy * multiplier + constant));
+    public void modify(ModifierStats stats) {
+        stats.multiplyEnergy(multiplier).addEnergyConstant(constant);
     }
 }

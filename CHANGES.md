@@ -12,7 +12,7 @@
 ## Latest fixes
 - Completed processes now remove themselves from both the scheduler/update list and the visible process list.
 - Process completion is authoritative: the completion callback marks the process complete and cancels its updater, including when the craft callback throws.
-- Added `de.stevee.Logic.DebugKeybinds` as one central place for temporary test controls.
+- Added `de.stevee.greggame.application.DebugKeybinds` as one central place for temporary test controls.
 - Debug bindings are configurable by changing constants in `DebugKeybinds.java`.
 - Added debug controls for energy and machine modifiers.
 - Increased the test machine to 4 module slots so the modifier debug controls can actually be tested together.

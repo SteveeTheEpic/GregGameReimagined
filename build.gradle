@@ -23,7 +23,7 @@ dependencies {
 }
 
 application {
-    mainClass = 'de.stevee.Main'
+    mainClass = 'de.stevee.greggame.app.Main'
     applicationDefaultJvmArgs = ['-Dfile.encoding=UTF-8', '-Dsun.stdout.encoding=UTF-8', '-Dsun.stderr.encoding=UTF-8']
 }
 

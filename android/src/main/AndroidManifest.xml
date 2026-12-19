@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="de.stevee.greggame.android">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="GregGame Reimagined"
+        android:icon="@mipmap/ic_greggame" android:roundIcon="@mipmap/ic_greggame"
+        android:theme="@style/GregGameTheme" android:allowBackup="false">
+        <activity android:name=".GameActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

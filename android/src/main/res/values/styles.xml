@@ -1,0 +1,15 @@
+<resources>
+    <style name="GregGameTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#0B1518</item>
+        <item name="android:statusBarColor">#0B1518</item>
+        <item name="android:navigationBarColor">#0B1518</item>
+        <item name="android:colorAccent">#F5BB75</item>
+        <item name="android:colorBackgroundFloating">#1C2B2D</item>
+        <item name="android:colorControlHighlight">#33F5BB75</item>
+    </style>
+    <style name="DetailSheetAnimation">
+        <item name="android:windowEnterAnimation">@anim/quest_sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/quest_sheet_exit</item>
+    </style>
+</resources>

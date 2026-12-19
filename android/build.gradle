@@ -1,0 +1,94 @@
+def sdk = providers.gradleProperty('androidSdkDir')
+        .orElse(providers.environmentVariable('ANDROID_HOME'))
+        .orElse(providers.environmentVariable('ANDROID_SDK_ROOT'))
+        .map { file(it) }
+        .orElse(layout.projectDirectory.dir('.gradle/android-sdk').asFile)
+def platform = sdk.map { new File(it, 'platforms/android-36/android.jar') }
+def tools = sdk.map { new File(it, 'build-tools/36.0.0') }
+def windows = System.getProperty('os.name').startsWith('Windows')
+def androidRoot = layout.projectDirectory.dir('android/src/main')
+def output = layout.buildDirectory.dir('android')
+def key = layout.projectDirectory.file('.gradle/greggame-android-debug.jks').asFile
+
+def androidCore = tasks.register('androidCoreJar', Jar) {
+    dependsOn tasks.named('classes')
+    from(sourceSets.main.output)
+    exclude 'de/stevee/greggame/app/**', 'de/stevee/greggame/presentation/**',
+            'de/stevee/greggame/application/Controller*', 'de/stevee/greggame/application/DebugKeybinds*'
+    destinationDirectory = output
+    archiveFileName = 'core.jar'
+}
+
+def compileActivity = tasks.register('compileAndroidJava', JavaCompile) {
+    source = fileTree(androidRoot.dir('java')) { include '**/*.java' }
+    classpath = files(androidCore, platform)
+    destinationDirectory = output.map { it.dir('activity-classes') }
+    options.release = 17
+    doFirst {
+        if (!platform.get().isFile()) {
+            throw new GradleException('Install Android SDK Platform 36 and set ANDROID_HOME or -PandroidSdkDir.')
+        }
+    }
+}
+
+def activityJar = tasks.register('androidActivityJar', Jar) {
+    from(compileActivity.flatMap { it.destinationDirectory })
+    destinationDirectory = output
+    archiveFileName = 'activity.jar'
+}
+
+def prepareKey = tasks.register('prepareAndroidSigningKey') {
+    outputs.file(key)
+    doLast {
+        if (key.isFile()) return
+        key.parentFile.mkdirs()
+        providers.exec {
+            commandLine new File(System.getProperty('java.home'), 'bin/keytool'),
+                    '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android',
+                    '-alias', 'greggame', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '3650',
+                    '-dname', 'CN=GregGame Local Development'
+        }.result.get().assertNormalExitValue()
+    }
+}
+
+def assembleApk = tasks.register('assembleApk') {
+    group = 'build'
+    description = 'Packages and verifies the Android APK without running tests.'
+    dependsOn androidCore, activityJar, prepareKey
+    def manifest = androidRoot.file('AndroidManifest.xml')
+    def resources = androidRoot.dir('res')
+    def apk = output.map { it.file('GregGame.apk') }
+    inputs.files(androidCore, activityJar, manifest, platform, key)
+    inputs.dir(resources)
+    inputs.dir(tools)
+    outputs.file(apk)
+    doLast {
+        def directory = output.get().asFile
+        def dex = new File(directory, 'dex')
+        dex.mkdirs()
+        def base = new File(directory, 'base.apk')
+        def aligned = new File(directory, 'aligned.apk')
+        def runTool = { String name, String suffix, List args ->
+            def executable = new File(tools.get(), name + (windows ? suffix : ''))
+            def command = windows && suffix == '.bat'
+                    ? ['cmd.exe', '/d', '/c', executable] : [executable]
+            providers.exec { commandLine command + args }.result.get().assertNormalExitValue()
+        }
+        runTool('d8', '.bat', ['--release', '--min-api', '34', '--lib', platform.get(),
+                '--output', dex, androidCore.get().archiveFile.get().asFile, activityJar.get().archiveFile.get().asFile])
+        def compiledResources = new File(directory, 'resources.zip')
+        runTool('aapt2', '.exe', ['compile', '--dir', resources.asFile, '-o', compiledResources])
+        runTool('aapt2', '.exe', ['link', '-I', platform.get(), '--manifest', manifest.asFile,
+                '-o', base, compiledResources])
+        providers.exec {
+            commandLine new File(System.getProperty('java.home'), 'bin/jar'), 'uf', base, '-C', dex, 'classes.dex'
+        }.result.get().assertNormalExitValue()
+        runTool('zipalign', '.exe', ['-f', '4', base, aligned])
+        runTool('apksigner', '.bat', ['sign', '--ks', key, '--ks-pass', 'pass:android', '--out', apk.get().asFile, aligned])
+        runTool('apksigner', '.bat', ['verify', '--verbose', apk.get().asFile])
+    }
+}
+
+if (platform.get().isFile() && tools.get().isDirectory()) {
+    tasks.named('assemble') { dependsOn assembleApk }
+}

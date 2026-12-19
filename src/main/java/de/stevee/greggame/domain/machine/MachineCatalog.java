@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.machine;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.fluid.FluidRegistry;
@@ -18,22 +20,12 @@ public final class MachineCatalog {
     public static List<Machine> definitions() {
         return MachineRegistry.all().stream()
                 .sorted(java.util.Comparator.comparing(Machine::getName, String.CASE_INSENSITIVE_ORDER))
-                .toList();
-    }
-
-    public static Map<MachineRole, List<Machine>> byRole() {
-        return definitions().stream().collect(Collectors.groupingBy(
-                Machine::getRole, () -> new java.util.EnumMap<>(MachineRole.class), Collectors.toList()));
-    }
-
-    public static Map<String, List<Machine>> byFamily() {
-        return definitions().stream().collect(Collectors.groupingBy(
-                Machine::getFamily, Collectors.toUnmodifiableList()));
+                .collect(toReadOnlyList());
     }
 
     public static List<String> supportedCategories(Machine machine) {
         return supportedRecipes(machine).stream()
-                .map(Recipe::category).distinct().sorted(String.CASE_INSENSITIVE_ORDER).toList();
+                .map(Recipe::category).distinct().sorted(String.CASE_INSENSITIVE_ORDER).collect(toReadOnlyList());
     }
 
     public static List<Recipe> supportedRecipes(Machine machine) {
@@ -43,12 +35,18 @@ public final class MachineCatalog {
                 .sorted(Comparator.comparing(Recipe::category, String.CASE_INSENSITIVE_ORDER)
                         .thenComparing(Recipe::displayName, String.CASE_INSENSITIVE_ORDER)
                         .thenComparing(Recipe::id, String.CASE_INSENSITIVE_ORDER))
+                .collect(toReadOnlyList());
+    }
+
+    public static List<Recipe> developmentPrograms(Machine machine) {
+        Machine definition = machine.getDefinition();
+        return RecipeRegistry.all().stream()
+                .filter(recipe -> recipe.requiredDevelopmentTier() > 1 && recipe.machine() == definition)
                 .toList();
     }
 
     private static boolean supportsRecipe(Machine machine, Recipe recipe) {
-        boolean sameMachine = recipe.machine() == machine || recipe.machine() == machine.getDefinition();
-        if (!sameMachine && !machine.canPerformFamilyOf(recipe.machine())) return false;
+        if (!recipe.matchesMachine(machine)) return false;
         int supportedTier = machine.isMultiblock()
                 ? (machine.isInstance() ? machine.getEffectiveVoltageTier().ordinal()
                 : machine.getMaximumOperatingTier().ordinal())
@@ -105,11 +103,9 @@ public final class MachineCatalog {
             boolean productionFamily = family.getValue().stream()
                     .anyMatch(machine -> machine.getRole() == MachineRole.PRODUCTION
                             && machine != Machines.TEST_MACHINE);
-            boolean standaloneSpecialMachine = family.getValue().stream()
-                    .anyMatch(machine -> machine == Machines.ELECTRIC_BLAST_FURNACE);
-            if (!standaloneSpecialMachine && (productionFamily
+            if (hasSingleBlock && (productionFamily
                     || family.getValue().stream().anyMatch(machine -> machine.getRole() == MachineRole.GENERATOR))
-                    && !(hasSingleBlock && hasMultiblock)) {
+                    && !hasMultiblock) {
                 errors.add(family.getKey()
                         + ": production family must have single-block and multiblock variants");
             }
@@ -184,6 +180,6 @@ public final class MachineCatalog {
                 throw new IllegalStateException("Cannot inspect machine catalog field " + field, exception);
             }
         }
-        return authored.stream().toList();
+        return authored.stream().collect(toReadOnlyList());
     }
 }

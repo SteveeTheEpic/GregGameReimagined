@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.crafting;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.item.ItemRegistry;
 import de.stevee.greggame.domain.item.Items;
@@ -10,7 +12,7 @@ import de.stevee.greggame.domain.fluid.Fluids;
 import de.stevee.greggame.domain.machine.Machine;
 import de.stevee.greggame.domain.machine.Machines;
 import de.stevee.greggame.domain.machine.MachineCatalog;
-import de.stevee.greggame.domain.crafting.recipe.MaterialRecipes;
+import de.stevee.greggame.data.recipe.MaterialRecipes;
 import de.stevee.greggame.domain.quest.QuestService;
 
 import java.util.*;
@@ -20,19 +22,12 @@ public final class RecipeCatalog {
             Items.None.id(), "Sentinel item used for missing-content and error states",
             Items.Lapis.id(), "Legacy farmable raw resource with no current processing recipe",
             Machines.TEST_MACHINE.id(), "Test fixture machine excluded from production content");
-    private static final Map<String, Integer> counts = new LinkedHashMap<>();
     private static Set<String> auditedItemIds;
     private static Set<String> auditedFluidIds;
     private static Set<String> auditedRecipeIds;
     private static Set<String> auditedSourceItemIds;
 
     private RecipeCatalog() { }
-
-    public static void record(String category) {
-        counts.merge(category, 1, Integer::sum);
-    }
-
-    public static int count() { return RecipeRegistry.byId().size(); }
 
     public static synchronized void freezeCatalog() {
         if (auditedItemIds != null) return;
@@ -48,7 +43,7 @@ public final class RecipeCatalog {
         List<String> errors = new ArrayList<>();
         List<Recipe> catalogRecipes = RecipeRegistry.all().stream()
                 .filter(recipe -> auditedRecipeIds == null || auditedRecipeIds.contains(recipe.id()))
-                .toList();
+                .collect(toReadOnlyList());
         Map<String, List<Recipe>> displayNames = catalogRecipes.stream()
                 .collect(java.util.stream.Collectors.groupingBy(
                         craft -> craft.displayName().toLowerCase(Locale.ROOT)));
@@ -60,7 +55,7 @@ public final class RecipeCatalog {
             }
         });
         for (Recipe craft : catalogRecipes) {
-            if (craft.getIngredients().isEmpty() && craft.getFluidIngredients().isEmpty()
+            if (!craft.isResourceExtraction() && craft.getIngredients().isEmpty() && craft.getFluidIngredients().isEmpty()
                     || craft.getProducts().isEmpty() && craft.getFluidProducts().isEmpty()) {
                 errors.add(craft.getId() + ": missing ingredients or outputs");
             }
@@ -125,7 +120,7 @@ public final class RecipeCatalog {
                 .map(Item::id).collect(java.util.stream.Collectors.toUnmodifiableSet())
                 : auditedSourceItemIds;
         List<Recipe> recipes = RecipeRegistry.all().stream()
-                .filter(recipe -> recipeIds.contains(recipe.id())).toList();
+                .filter(recipe -> recipeIds.contains(recipe.id())).collect(toReadOnlyList());
         Set<Item> recipeItems = new HashSet<>();
         Set<Fluid> recipeFluids = new HashSet<>();
         recipes.forEach(recipe -> {
@@ -137,8 +132,9 @@ public final class RecipeCatalog {
             recipeFluids.addAll(recipe.fluidOutputs().keySet());
         });
         Set<Item> reachableItems = new HashSet<>();
-        Set<Item> exceptions = Set.of(Items.None, Machines.NONE, Machines.TEST_MACHINE);
-        for (Item item : ItemRegistry.all().stream().filter(item -> itemIds.contains(item.id())).toList()) {
+        Set<Item> exceptions = new HashSet<>(Items.LEGACY_TIER_CASINGS);
+        exceptions.addAll(Set.of(Items.None, Machines.NONE, Machines.TEST_MACHINE));
+        for (Item item : ItemRegistry.all().stream().filter(item -> itemIds.contains(item.id())).collect(toReadOnlyList())) {
             if (item.farmable || sourceItemIds.contains(item.id()) || exceptions.contains(item)) {
                 reachableItems.add(item);
             }
@@ -162,14 +158,14 @@ public final class RecipeCatalog {
         } while (changed);
 
         Map<String, RouteStatus> itemStatuses = new LinkedHashMap<>();
-        for (Item item : ItemRegistry.all().stream().filter(item -> itemIds.contains(item.id())).toList()) {
+        for (Item item : ItemRegistry.all().stream().filter(item -> itemIds.contains(item.id())).collect(toReadOnlyList())) {
             RouteStatus status = exceptions.contains(item) ? RouteStatus.INTENTIONAL_EXCEPTION
                     : item.farmable || sourceItemIds.contains(item.id()) ? RouteStatus.SOURCE
                     : reachableItems.contains(item) ? RouteStatus.ROUTABLE : RouteStatus.UNRESOLVED;
             itemStatuses.put(item.id(), status);
         }
         Map<String, RouteStatus> fluidStatuses = new LinkedHashMap<>();
-        for (Fluid fluid : FluidRegistry.all().stream().filter(fluid -> fluidIds.contains(fluid.id())).toList()) {
+        for (Fluid fluid : FluidRegistry.all().stream().filter(fluid -> fluidIds.contains(fluid.id())).collect(toReadOnlyList())) {
             RouteStatus status = reachableFluids.contains(fluid)
                     ? Set.of(Fluids.WATER, Fluids.AIR, Fluids.CRUDE_OIL).contains(fluid)
                     ? RouteStatus.SOURCE : RouteStatus.ROUTABLE
@@ -178,10 +174,10 @@ public final class RecipeCatalog {
         }
         List<String> unresolvedItems = itemStatuses.entrySet().stream()
                 .filter(entry -> entry.getValue() == RouteStatus.UNRESOLVED)
-                .map(Map.Entry::getKey).toList();
+                .map(Map.Entry::getKey).collect(toReadOnlyList());
         List<String> unresolvedFluids = fluidStatuses.entrySet().stream()
                 .filter(entry -> entry.getValue() == RouteStatus.UNRESOLVED)
-                .map(Map.Entry::getKey).toList();
+                .map(Map.Entry::getKey).collect(toReadOnlyList());
         Map<String, List<String>> blockedRoutes = new LinkedHashMap<>();
         for (String id : unresolvedItems) {
             Item item = ItemRegistry.get(id);
@@ -202,15 +198,15 @@ public final class RecipeCatalog {
                             missing.add("machine " + recipe.machine().id());
                         }
                         return recipe.id() + ": " + (missing.isEmpty() ? "unknown dependency" : String.join(", ", missing));
-                    }).toList();
+                    }).collect(toReadOnlyList());
             blockedRoutes.put(id, blockers);
         }
         List<String> unreferencedItems = ItemRegistry.all().stream()
                 .filter(item -> itemIds.contains(item.id()) && !recipeItems.contains(item))
-                .map(Item::id).toList();
+                .map(Item::id).collect(toReadOnlyList());
         List<String> unreferencedFluids = FluidRegistry.all().stream()
                 .filter(fluid -> fluidIds.contains(fluid.id()) && !recipeFluids.contains(fluid))
-                .map(Fluid::id).toList();
+                .map(Fluid::id).collect(toReadOnlyList());
         return new CoverageReport(itemStatuses, fluidStatuses, unresolvedItems, unresolvedFluids,
                 blockedRoutes, unreferencedItems, unreferencedFluids, DOCUMENTED_CONTENT_EXCEPTIONS);
     }

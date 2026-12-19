@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.machine;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -32,7 +34,7 @@ public final class MachineRegistry {
         List<Machine> definitions = List.copyOf(all());
         return definitions.stream()
                 .flatMap(definition -> definition.getOwnedInstances().stream())
-                .toList();
+                .collect(toReadOnlyList());
     }
 
     public static Machine definitionForInstanceId(String id) {

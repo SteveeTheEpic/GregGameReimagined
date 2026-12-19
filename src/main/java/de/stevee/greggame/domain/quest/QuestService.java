@@ -1,14 +1,24 @@
 package de.stevee.greggame.domain.quest;
 
+import de.stevee.greggame.application.service.GameMessages;
+
+import de.stevee.greggame.domain.crafting.autocrafting.AutomationVisibility;
+
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.item.ItemRegistry;
+import de.stevee.greggame.domain.energy.Energy.VF;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.crafting.RecipeCatalog;
 import de.stevee.greggame.domain.machine.Machine;
+import de.stevee.greggame.domain.machine.ItemLogistics;
 import de.stevee.greggame.domain.machine.MachineRegistry;
 import de.stevee.greggame.domain.machine.Machines;
+import de.stevee.greggame.domain.machine.MachineRole;
+import de.stevee.greggame.domain.machine.NanochipComplex;
 import de.stevee.greggame.domain.progression.Progression;
 import de.stevee.greggame.domain.state.GameStateLock;
 import de.stevee.greggame.application.service.Service;
@@ -22,6 +32,7 @@ public final class QuestService extends Service {
     private final LinkedHashMap<String, QuestDefinition> definitions = new LinkedHashMap<>();
     private final LinkedHashMap<String, Map<Integer, Long>> progress = new LinkedHashMap<>();
     private final LinkedHashSet<String> completed = new LinkedHashSet<>();
+    private final LinkedHashSet<String> claimed = new LinkedHashSet<>();
     private final LinkedHashSet<String> unlocked = new LinkedHashSet<>(INITIAL_UNLOCKS);
     private Consumer<QuestDefinition> completionListener = ignored -> { };
     private boolean initialized;
@@ -81,9 +92,10 @@ public final class QuestService extends Service {
         synchronized (GameStateLock.LOCK) {
             requireInitialized();
             return definitions.values().stream()
+                    .filter(AutomationVisibility::showsQuest)
                     .filter(quest -> completed.contains(quest.id())
                             || quest.prerequisitesMet(completed))
-                    .toList();
+                    .collect(toReadOnlyList());
         }
     }
 
@@ -98,6 +110,14 @@ public final class QuestService extends Service {
         synchronized (GameStateLock.LOCK) { return definitions.get(id); }
     }
 
+    public Set<String> completedQuestIds() {
+        synchronized (GameStateLock.LOCK) { return Set.copyOf(completed); }
+    }
+
+    public Set<String> claimedQuestIds() {
+        synchronized (GameStateLock.LOCK) { return Set.copyOf(claimed); }
+    }
+
     public Status getStatus(String questId) {
         synchronized (GameStateLock.LOCK) {
             QuestDefinition quest = requireQuest(questId);
@@ -107,9 +127,31 @@ public final class QuestService extends Service {
         }
     }
 
-    public long getProgress(String questId, int objectiveIndex) {
+    public RewardStatus getRewardStatus(String questId) {
         synchronized (GameStateLock.LOCK) {
             requireQuest(questId);
+            if (claimed.contains(questId)) return RewardStatus.CLAIMED;
+            return completed.contains(questId) ? RewardStatus.AVAILABLE : RewardStatus.LOCKED;
+        }
+    }
+
+    public boolean claimReward(String questId) {
+        synchronized (GameStateLock.LOCK) {
+            requireQuest(questId);
+            if (claimed.contains(questId)) return false;
+            if (!completed.contains(questId)) throw new IllegalStateException("Complete the quest to claim its rewards");
+            claimed.add(questId);
+            return true;
+        }
+    }
+
+    public long getProgress(String questId, int objectiveIndex) {
+        synchronized (GameStateLock.LOCK) {
+            QuestDefinition quest = requireQuest(questId);
+            if (objectiveIndex < 0 || objectiveIndex >= quest.goals().size()) return 0;
+            if (completed.contains(questId) && quest.goalMode() == QuestDefinition.GoalMode.ALL) {
+                return quest.goals().get(objectiveIndex).required();
+            }
             return progress.getOrDefault(questId, Map.of()).getOrDefault(objectiveIndex, 0L);
         }
     }
@@ -140,6 +182,16 @@ public final class QuestService extends Service {
         if (quantity > 0) applyEvents(List.of(new Event(QuestGoal.Type.ITEM_PRODUCED, itemId, quantity)));
     }
 
+    public void recordItemLogisticsTransfers(List<ItemLogistics.Transfer> transfers) {
+        List<Event> events = transfers.stream()
+                .filter(transfer -> transfer.quantity() > 0)
+                .map(transfer -> new Event(QuestGoal.Type.ITEM_LOGISTICS_TRANSFERRED,
+                        ItemLogistics.questTransferTarget(transfer.source(), transfer.destination(), transfer.item()),
+                        transfer.quantity()))
+                .toList();
+        applyEvents(events);
+    }
+
     public void recordRecipeCompleted(String recipeId, Machine machine,
                                       Map<Item, Integer> outputs, long energyUsed) {
         List<Event> events = new ArrayList<>();
@@ -150,8 +202,13 @@ public final class QuestService extends Service {
                 events.add(new Event(QuestGoal.Type.MACHINE_CONSTRUCTED, constructed.name, output.getValue()));
             }
         }
-        if (machine != null) events.add(new Event(
-                QuestGoal.Type.MACHINE_OPERATED, machine.getDefinition().name, 1));
+        if (machine != null) {
+            events.add(new Event(QuestGoal.Type.MACHINE_OPERATED, machine.getDefinition().id(), 1));
+            Recipe recipe = RecipeRegistry.get(recipeId);
+            if (energyUsed > 0 && recipe != null && recipe.commissions(machine)) {
+                events.add(new Event(QuestGoal.Type.STATION_COMMISSIONED, machine.getDefinition().id(), 1));
+            }
+        }
         if (energyUsed > 0) events.add(new Event(QuestGoal.Type.POWERED_RECIPE_COMPLETED, "", 1));
         applyEvents(events);
     }
@@ -159,6 +216,12 @@ public final class QuestService extends Service {
     public void recordGeneratorProduced(String generatorId, long energy) {
         if (energy > 0) applyEvents(List.of(
                 new Event(QuestGoal.Type.GENERATOR_PRODUCED, generatorId, 1)));
+    }
+
+    public void recordNanochipOutput(Machine machine, Item circuit, int amount) {
+        applyEvents(List.of(new Event(QuestGoal.Type.ITEM_PRODUCED, circuit.id(), amount),
+                new Event(QuestGoal.Type.MACHINE_OPERATED, machine.getDefinition().id(), 1),
+                new Event(QuestGoal.Type.POWERED_RECIPE_COMPLETED, "", 1)));
     }
 
     public void recordMultiblockFormed(String machineId) {
@@ -179,7 +242,14 @@ public final class QuestService extends Service {
 
     public ProgressSnapshot snapshot() {
         synchronized (GameStateLock.LOCK) {
-            return new ProgressSnapshot(completed, deepCopy(progress), unlocked);
+            return new ProgressSnapshot(completed, progress, unlocked, claimed);
+        }
+    }
+
+    public ProgressSnapshot completedCampaignSnapshot() {
+        synchronized (GameStateLock.LOCK) {
+            requireInitialized();
+            return new ProgressSnapshot(definitions.keySet(), Map.of(), knownUnlocks(), Set.of());
         }
     }
 
@@ -189,11 +259,15 @@ public final class QuestService extends Service {
             restoring = true;
             try {
                 completed.clear();
+                claimed.clear();
                 progress.clear();
                 unlocked.clear();
                 unlocked.addAll(INITIAL_UNLOCKS);
                 for (String id : snapshot.completed()) {
                     if (definitions.containsKey(id)) completed.add(id);
+                }
+                for (String id : snapshot.claimed()) {
+                    if (definitions.containsKey(id)) claimed.add(id);
                 }
                 boolean changed;
                 do {
@@ -204,7 +278,7 @@ public final class QuestService extends Service {
                 } while (changed);
                 for (Map.Entry<String, Map<Integer, Long>> questProgress : snapshot.progress().entrySet()) {
                     QuestDefinition quest = definitions.get(questProgress.getKey());
-                    if (quest == null || completed.contains(quest.id())) continue;
+                    if (quest == null) continue;
                     Map<Integer, Long> validProgress = new HashMap<>();
                     questProgress.getValue().forEach((index, amount) -> {
                         if (index >= 0 && index < quest.goals().size() && amount != null && amount >= 0) {
@@ -245,6 +319,7 @@ public final class QuestService extends Service {
                     validateGoal(quest, goal, prerequisiteRewards, coverage, errors);
                 }
             }
+            errors.addAll(StoryArchive.validate(definitions.keySet()));
             for (String id : definitions.keySet()) {
                 if (hasDependencyCycle(id, new LinkedHashSet<>(), new HashSet<>())) {
                     errors.add("Quest dependency cycle includes " + id);
@@ -301,7 +376,7 @@ public final class QuestService extends Service {
                     }
                 }
             }
-            case MACHINE_CONSTRUCTED, MACHINE_OPERATED, GENERATOR_PRODUCED, MULTIBLOCK_FORMED -> {
+            case MACHINE_CONSTRUCTED, MACHINE_OPERATED, STATION_COMMISSIONED, GENERATOR_PRODUCED, MULTIBLOCK_FORMED -> {
                 Machine machine = MachineRegistry.get(goal.target());
                 if (machine == null) {
                     errors.add(quest.id() + " references missing machine " + goal.target());
@@ -314,8 +389,17 @@ public final class QuestService extends Service {
                 } else if (goal.type() == QuestGoal.Type.MACHINE_CONSTRUCTED
                         && hasAvailableRecipe(machine, true, prerequisiteRewards, coverage)) {
                     errors.add(quest.id() + " has no available recipe to construct " + machine.name);
+                } else if (goal.type() == QuestGoal.Type.STATION_COMMISSIONED
+                        && RecipeRegistry.all().stream().filter(recipe -> recipe.commissions(machine))
+                        .noneMatch(recipe -> craftAvailableBeforeQuest(recipe, prerequisiteRewards, coverage))) {
+                    errors.add(quest.id() + " has no available " + machine.getVoltageTier()
+                            + " recipe on " + machine.id());
                 } else if (goal.type() == QuestGoal.Type.MACHINE_OPERATED
-                        && hasAvailableRecipe(machine, false, prerequisiteRewards, coverage)) {
+                        && (machine == Machines.NANOCHIP_ASSEMBLY_COMPLEX
+                        ? NanochipComplex.PRIMITIVE_LINE.stream().anyMatch(module -> {
+                            var recipe = RecipeRegistry.get(module.title());
+                            return recipe == null || !craftAvailableBeforeQuest(recipe, prerequisiteRewards, coverage);
+                        }) : hasAvailableRecipe(machine, false, prerequisiteRewards, coverage))) {
                     errors.add(quest.id() + " has no available recipe that operates " + machine.name);
                 } else if ((goal.type() == QuestGoal.Type.GENERATOR_PRODUCED
                         || goal.type() == QuestGoal.Type.MULTIBLOCK_FORMED)
@@ -328,7 +412,23 @@ public final class QuestService extends Service {
                     errors.add(quest.id() + " has no powered recipe objective available");
                 }
             }
+            case ITEM_LOGISTICS_TRANSFERRED -> {
+                String[] parts = goal.target().split("\\|", -1);
+                Machine source = parts.length == 3 ? MachineRegistry.get(parts[0]) : null;
+                Machine destination = parts.length == 3 ? MachineRegistry.get(parts[1]) : null;
+                if (parts.length != 3 || source == null || destination == null
+                        || source.getRole() != MachineRole.PRODUCTION
+                        || destination.getRole() != MachineRole.PRODUCTION
+                        || ItemRegistry.get(parts[2]) == null) {
+                    errors.add(quest.id() + " has an invalid item logistics transfer target");
+                }
+            }
             case PATTERN_CONFIGURED, AUTOCRAFT_REQUEST_COMPLETED, ITEM_PINNED -> { }
+            case GRID_VOLTAGE -> {
+                if (Arrays.stream(VF.values()).noneMatch(tier -> tier.name().equals(goal.target()))) {
+                    errors.add(quest.id() + " references unknown voltage " + goal.target());
+                }
+            }
         }
     }
 
@@ -379,20 +479,13 @@ public final class QuestService extends Service {
         List<QuestDefinition> notifications = new ArrayList<>();
         synchronized (GameStateLock.LOCK) {
             if (!initialized || restoring) return;
-            Set<String> eligibleAtStart = new HashSet<>();
             for (QuestDefinition quest : definitions.values()) {
-                if (!completed.contains(quest.id()) && quest.prerequisitesMet(completed)) {
-                    eligibleAtStart.add(quest.id());
-                }
-            }
-            for (Event event : events) {
-                for (String questId : eligibleAtStart) {
-                    QuestDefinition quest = definitions.get(questId);
-                    if (quest == null || completed.contains(questId)) continue;
-                    for (int index = 0; index < quest.goals().size(); index++) {
-                        QuestGoal goal = quest.goals().get(index);
+                if (completed.contains(quest.id())) continue;
+                for (int index = 0; index < quest.goals().size(); index++) {
+                    QuestGoal goal = quest.goals().get(index);
+                    for (Event event : events) {
                         if (!matches(goal, event)) continue;
-                        Map<Integer, Long> questProgress = progress.computeIfAbsent(questId,
+                        Map<Integer, Long> questProgress = progress.computeIfAbsent(quest.id(),
                                 ignored -> new HashMap<>());
                         long current = questProgress.getOrDefault(index, 0L);
                         long next = Math.min(goal.required(), saturatingAdd(current, event.amount()));
@@ -400,16 +493,9 @@ public final class QuestService extends Service {
                     }
                 }
             }
-            for (String questId : eligibleAtStart) {
-                QuestDefinition quest = definitions.get(questId);
-                if (quest != null && objectivesComplete(quest)) {
-                    complete(quest);
-                    notifications.add(quest);
-                }
-            }
             reconcileExistingState(notifications);
         }
-        notifications.forEach(completionListener);
+        if (!GameMessages.notificationsMuted()) notifications.forEach(completionListener);
     }
 
     private void reconcileExistingState() {
@@ -424,12 +510,10 @@ public final class QuestService extends Service {
                 if (completed.contains(quest.id()) || !quest.prerequisitesMet(completed)) continue;
                 for (int index = 0; index < quest.goals().size(); index++) {
                     QuestGoal goal = quest.goals().get(index);
-                    if (!stateGoalSatisfied(goal)) continue;
+                    long observed = stateProgress(goal);
+                    if (observed == 0) continue;
                     Map<Integer, Long> values = progress.computeIfAbsent(quest.id(), ignored -> new HashMap<>());
-                    if (values.getOrDefault(index, 0L) < goal.required()) {
-                        values.put(index, goal.required());
-                        changed = true;
-                    }
+                    values.merge(index, Math.min(goal.required(), observed), Math::max);
                 }
                 if (objectivesComplete(quest)) {
                     complete(quest);
@@ -438,20 +522,15 @@ public final class QuestService extends Service {
                 }
             }
         } while (changed);
-        if (!restoring && !notifications.isEmpty()) {
-            List<QuestDefinition> delivered = List.copyOf(notifications);
-            notifications.clear();
-            delivered.forEach(completionListener);
-        }
     }
 
-    private boolean stateGoalSatisfied(QuestGoal goal) {
+    private long stateProgress(QuestGoal goal) {
         return switch (goal.type()) {
-            case MACHINE_CONSTRUCTED -> Machines.machines.stream()
-                    .anyMatch(machine -> machine.name.equals(goal.target()) && machine.getCount() > 0);
-            case MULTIBLOCK_FORMED -> Machines.machines.stream()
-                    .anyMatch(machine -> machine.name.equals(goal.target()) && machine.isFormed());
-            default -> false;
+            case MACHINE_CONSTRUCTED -> MachineRegistry.get(goal.target()).getCount();
+            case MULTIBLOCK_FORMED -> MachineRegistry.get(goal.target()).getOwnedInstances().stream()
+                    .filter(Machine::isFormed).count();
+            case GRID_VOLTAGE -> Progression.networkVoltage().ordinal() >= VF.valueOf(goal.target()).ordinal() ? 1 : 0;
+            default -> 0;
         };
     }
 
@@ -473,10 +552,6 @@ public final class QuestService extends Service {
     private void complete(QuestDefinition quest) {
         if (!completed.add(quest.id())) return;
         unlocked.addAll(quest.rewards());
-        Map<Integer, Long> values = progress.computeIfAbsent(quest.id(), ignored -> new HashMap<>());
-        for (int index = 0; index < quest.goals().size(); index++) {
-            values.put(index, quest.goals().get(index).required());
-        }
     }
 
     private static boolean matches(QuestGoal goal, Event event) {
@@ -562,7 +637,7 @@ public final class QuestService extends Service {
             case "materials.primitive" -> "Primitive material forms";
             case "power.fuels" -> "Fuel processing";
             case "materials.metals" -> "Basic metalworking";
-            case "power.grid" -> "Energy information and power progression";
+            case "power.grid", "energy.grid" -> "Energy information and power progression";
             case "power.operation" -> "Powered machine progression";
             case "power.storage" -> "Energy storage";
             case "materials.bulk-processing" -> "Bulk material production";
@@ -574,6 +649,15 @@ public final class QuestService extends Service {
             case "chemistry.ore-recovery" -> "Chromium recovery route";
             case "logistics.pins" -> "Inventory pinning";
             case "progression.endgame" -> "Endgame progression";
+            case "industry.nanoforge" -> "Nanite-assisted UU-Matter synthesis";
+            case "stargate.thermal" -> "Bulk smelting, casting, and plasma recipes";
+            case "stargate.quantum" -> "QFT bypasses and precision fabrication";
+            case "stargate.power" -> "Stellar power infrastructure";
+            case "stargate.fabrication" -> "Stargate component fabrication";
+            case "stargate.compression" -> "Singularity processing and unlimited energy storage commissioned";
+            case "stargate.assembly" -> "Stargate controller assembly";
+            case "stargate.activation" -> "Wormhole activation";
+            case "stargate.complete" -> "Stargate Project completed";
             default -> key.startsWith("tier.")
                     ? key.substring("tier.".length()).replace('.', ' ').toUpperCase(Locale.ROOT)
                     : key.replace('.', ' ');
@@ -582,15 +666,18 @@ public final class QuestService extends Service {
 
     public enum Status { HIDDEN, AVAILABLE, IN_PROGRESS, COMPLETED }
 
+    public enum RewardStatus { LOCKED, AVAILABLE, CLAIMED }
+
     public record ProgressSnapshot(Set<String> completed, Map<String, Map<Integer, Long>> progress,
-                                   Set<String> unlocked) {
+                                   Set<String> unlocked, Set<String> claimed) {
         public ProgressSnapshot {
             completed = Set.copyOf(completed);
             progress = deepCopy(progress);
             unlocked = Set.copyOf(unlocked);
+            claimed = Set.copyOf(claimed);
         }
         public static ProgressSnapshot empty() {
-            return new ProgressSnapshot(Set.of(), Map.of(), INITIAL_UNLOCKS);
+            return new ProgressSnapshot(Set.of(), Map.of(), INITIAL_UNLOCKS, Set.of());
         }
     }
 

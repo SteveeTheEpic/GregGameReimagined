@@ -1,27 +1,34 @@
 package de.stevee.greggame.app;
 
-import com.googlecode.lanterna.graphics.PropertyTheme;
-import com.googlecode.lanterna.graphics.Theme;
-import com.googlecode.lanterna.gui2.*;
-import com.googlecode.lanterna.screen.Screen;
+import com.googlecode.lanterna.gui2.MultiWindowTextGUI;
+import com.googlecode.lanterna.gui2.SameTextGUIThread;
 import com.googlecode.lanterna.terminal.DefaultTerminalFactory;
 import com.googlecode.lanterna.terminal.MouseCaptureMode;
-import com.googlecode.lanterna.terminal.swing.SwingTerminalFontConfiguration;
 import com.googlecode.lanterna.terminal.swing.AWTTerminalFontConfiguration;
-import de.stevee.greggame.infrastructure.persistence.SaveService;
-import de.stevee.greggame.infrastructure.network.MultiplayerService;
+import com.googlecode.lanterna.terminal.swing.SwingTerminal;
+import com.googlecode.lanterna.terminal.swing.SwingTerminalFontConfiguration;
+import com.googlecode.lanterna.terminal.swing.SwingTerminalFrame;
+
+import de.stevee.greggame.application.Controller;
+import de.stevee.greggame.application.scheduler.GameTick;
 import de.stevee.greggame.domain.crafting.RecipeCatalog;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
+import de.stevee.greggame.infrastructure.content.ContentBootstrap;
+import de.stevee.greggame.infrastructure.network.MultiplayerService;
+import de.stevee.greggame.infrastructure.persistence.SaveService;
+import de.stevee.greggame.presentation.terminal.component.ScrollingLabel;
+import de.stevee.greggame.presentation.terminal.render.DesktopAppearance;
+import de.stevee.greggame.presentation.terminal.render.DesktopTheme;
+import de.stevee.greggame.presentation.terminal.render.SwingVoltageBackground;
+import de.stevee.greggame.domain.progression.Progression;
+import de.stevee.greggame.presentation.terminal.ui.SwingMouseInput;
 import de.stevee.greggame.presentation.terminal.ui.UI;
-import de.stevee.greggame.shared.util.Lists;
 import de.stevee.greggame.presentation.terminal.window.GameWindow;
-import de.stevee.greggame.application.Controller;
 
-import java.io.StringReader;
 import java.awt.Font;
-import java.util.Properties;
-import java.util.concurrent.atomic.AtomicBoolean;
+import javax.swing.SwingUtilities;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static de.stevee.greggame.application.scheduler.Scheduler.scheduler;
 import static de.stevee.greggame.presentation.terminal.ui.UI.gui;
@@ -30,6 +37,7 @@ public class Main {
     private static final AtomicBoolean SCHEDULER_STARTED = new AtomicBoolean();
 
     public static void main(String[] args) throws Exception {
+        ContentBootstrap.initialize();
         if (args.length == 1 && args[0].equals("--verify-content")) {
             var errors = RecipeCatalog.validate();
             if (!errors.isEmpty()) throw new IllegalStateException(String.join("; ", errors));
@@ -38,20 +46,38 @@ public class Main {
             return;
         }
         DefaultTerminalFactory tf = new DefaultTerminalFactory();
-        tf.setTerminalEmulatorFontConfiguration(createFontConfiguration());
+        tf.setTerminalEmulatorTitle("GregGame Reimagined");
         tf.setMouseCaptureMode(MouseCaptureMode.CLICK_RELEASE);
-        Screen screen = tf.createScreen();
+        tf.setPreferTerminalEmulator(true);
+        tf.setTerminalEmulatorFontConfiguration(createFontConfiguration());
+        var screen = tf.createScreen();
         screen.startScreen();
 
         gui = new MultiWindowTextGUI(new SameTextGUIThread.Factory(), screen);
-        gui.setTheme(createTheme());
-        Controller controller = new Controller();
-        SaveService.StartupResult startup = SaveService.getInstance().loadLatestOrInitialize();
+        gui.setTheme(DesktopTheme.forTier(Progression.networkVoltage()));
+        var saves = SaveService.getInstance();
+        var appearance = new DesktopAppearance(saves.getDirectory().resolve("desktop-appearance.properties"));
+        Controller controller = new Controller(appearance);
+        SaveService.StartupResult startup = saves.loadLatestOrInitialize();
         if (startup.warning() != null) controller.ui.logInfo("Save warning: " + startup.warning());
         else if (startup.recoveredFromBackup()) {
             controller.ui.logInfo("Recovered an earlier committed save generation: " + startup.slotId());
         }
         controller.ui.refreshAll();
+        if (startup.offline().applied()) controller.ui.logInfo(startup.offline().message().replace('\n', ' '));
+        if (screen.getTerminal() instanceof SwingTerminalFrame frame) {
+            SwingUtilities.invokeAndWait(() -> {
+                for (var component : frame.getContentPane().getComponents()) {
+                    if (component instanceof SwingTerminal terminal) {
+                        SwingMouseInput.install(terminal);
+                        frame.setContentPane(SwingVoltageBackground.wrap(terminal, appearance::look));
+                        frame.validate();
+                        terminal.requestFocusInWindow();
+                        break;
+                    }
+                }
+            });
+        }
         gui.addWindow(new GameWindow(controller));
         controller.ui.showTutorialIfNeeded();
         long lastNetworkSequence = 0;
@@ -112,9 +138,12 @@ public class Main {
         if (!SCHEDULER_STARTED.compareAndSet(false, true)) return;
         long autosaveIntervalMs = SaveService.getAutosaveIntervalMillis();
         scheduler.executeWithFixedDelay(
-                Lists::updateProgress,
+                () -> {
+                    GameTick.tick();
+                    ScrollingLabel.tickAll();
+                },
                 0,
-                50,
+                GameTick.INTERVAL_MILLIS,
                 TimeUnit.MILLISECONDS
         );
 
@@ -136,27 +165,4 @@ public class Main {
         }, autosaveIntervalMs, autosaveIntervalMs, TimeUnit.MILLISECONDS);
     }
 
-    private static Theme createTheme() throws Exception {
-        String propsText = """
-                foreground = white
-                background = black
-                sgr =
-                
-                foreground[SELECTED] = yellow
-                background[SELECTED] = black
-                sgr[SELECTED] = BOLD
-                
-                foreground[ACTIVE] = cyan
-                background[ACTIVE] = black
-                sgr[ACTIVE] = BOLD
-                
-                foreground[PRELIGHT] = green
-                background[PRELIGHT] = black
-                sgr[PRELIGHT] = BOLD
-                """;
-
-        Properties p = new Properties();
-        p.load(new StringReader(propsText));
-        return new PropertyTheme(p, false);
-    }
 }

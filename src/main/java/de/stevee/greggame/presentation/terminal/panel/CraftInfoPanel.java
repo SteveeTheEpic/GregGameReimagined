@@ -3,6 +3,7 @@ package de.stevee.greggame.presentation.terminal.panel;
 import com.googlecode.lanterna.TerminalSize;
 import com.googlecode.lanterna.TerminalTextUtils;
 import com.googlecode.lanterna.TextColor;
+import de.stevee.greggame.presentation.terminal.render.DesktopTheme;
 import com.googlecode.lanterna.gui2.AbstractInteractableComponent;
 import com.googlecode.lanterna.gui2.BorderLayout;
 import com.googlecode.lanterna.gui2.Interactable;
@@ -74,9 +75,6 @@ public class CraftInfoPanel extends InfoPanel<Recipe> {
         lines.add(new DisplayLine("Availability: " + readiness.status().label(), availabilityColor));
         if (!readiness.reason().isBlank()) {
             lines.add(new DisplayLine("Readiness: " + readiness.reason(), TextColor.ANSI.WHITE));
-        }
-        if (!validMultiplier) {
-            lines.add(new DisplayLine("Crafting paused: enter a valid multiplier.", TextColor.ANSI.RED_BRIGHT));
         }
         if (validationError != null) {
             lines.add(new DisplayLine("INVALID MULTIPLIER: " + validationError, TextColor.ANSI.RED_BRIGHT));
@@ -190,7 +188,7 @@ public class CraftInfoPanel extends InfoPanel<Recipe> {
             lines.add(new DisplayLine("Electrical power is introduced when you build a generator.",
                     TextColor.ANSI.WHITE));
         }
-        if (!validMultiplier) {
+        if (requestedMultiplier == null) {
             lines.add(new DisplayLine("Crafting paused: enter a valid multiplier.", TextColor.ANSI.RED_BRIGHT));
         } else if (!plan.craftable()) {
             String reason = plan.reason();
@@ -219,6 +217,15 @@ public class CraftInfoPanel extends InfoPanel<Recipe> {
                     : "Ready: x%d | %d ticks (%.1f s)".formatted(
                             plan.parallel(), plan.durationTicks(), plan.durationTicks() / 20.0);
             lines.add(new DisplayLine(ready, TextColor.ANSI.GREEN_BRIGHT));
+            if (plan.requiredAmperage() > 0) {
+                lines.add(new DisplayLine("%,d A at %s · %d overclocks".formatted(
+                        plan.requiredAmperage(), plan.operatingVoltage(), plan.overclockLevels()),
+                        TextColor.ANSI.DEFAULT));
+            }
+        }
+        if (plan.subTickParallelBonus() > 0) {
+            lines.add(new DisplayLine("Sub-tick capacity: +%,d parallel".formatted(plan.subTickParallelBonus()),
+                    TextColor.ANSI.DEFAULT));
         }
         content.setLines(lines, recipeChanged);
         update();
@@ -360,11 +367,12 @@ public class CraftInfoPanel extends InfoPanel<Recipe> {
 
                 @Override
                 public void drawComponent(TextGUIGraphics graphics, CraftInfoContent component) {
+                    graphics.applyThemeStyle(component.getThemeDefinition().getNormal()).fill(' ');
                     List<DisplayLine> visible = component.visibleLines(
                             graphics.getSize().getColumns(), graphics.getSize().getRows());
                     for (int row = 0; row < visible.size(); row++) {
                         DisplayLine line = visible.get(row);
-                        graphics.setForegroundColor(line.color());
+                        graphics.setForegroundColor(DesktopTheme.semantic(component, line.color()));
                         graphics.putString(0, row, line.text());
                     }
                 }

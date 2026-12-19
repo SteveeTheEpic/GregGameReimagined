@@ -1,6 +1,8 @@
 package de.stevee.greggame.domain.process;
 
 import de.stevee.greggame.domain.energy.Energy;
+import de.stevee.greggame.domain.machine.PassiveProcessing;
+import de.stevee.greggame.domain.machine.ProductionStatistics;
 import de.stevee.greggame.domain.state.GameStateLock;
 
 import java.util.*;
@@ -23,7 +25,11 @@ public final class ProcessManager {
         synchronized (GameStateLock.LOCK) {
             Energy.beginProcessTick();
             for (GameProcess process : active) {
+                long energyBefore = process.getEnergyConsumed();
+                long elapsedBefore = process.getElapsedTicks();
                 process.tick(elapsedTicks);
+                ProductionStatistics.recordProcess(process, process.getEnergyConsumed() - energyBefore,
+                        process.getElapsedTicks() > elapsedBefore, PassiveProcessing.isAutomatic(process));
                 if (process.isTerminal() && active.remove(process)) {
                     synchronized (history) {
                         history.addFirst(process);

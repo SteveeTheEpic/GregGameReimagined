@@ -37,7 +37,7 @@ public final class AutoCraftingPanel {
 
     public AutoCraftingPanel(UI ui) {
         this.ui = ui;
-        search.setTextChangeListener((_, _) -> refreshNow());
+        search.setTextChangeListener((text, changedByUser) -> refreshNow());
         details.setReadOnly(true);
         details.setVerticalFocusSwitching(false);
         details.setHorizontalFocusSwitching(false);
@@ -181,7 +181,8 @@ public final class AutoCraftingPanel {
                 .filter(request -> request.getPatternId().equals(patternId))
                 .reduce((first, second) -> second)
                 .map(request -> "Request: %s %d/%d — %s".formatted(request.getStatus(),
-                        request.getCompletedQuantity(), request.getRequestedQuantity(), request.getMessage()))
+                        request.getCompletedQuantity(), request.getRequestedQuantity(), request.getMessage())
+                        + request.capacityForecast())
                 .orElse("No production request");
     }
 

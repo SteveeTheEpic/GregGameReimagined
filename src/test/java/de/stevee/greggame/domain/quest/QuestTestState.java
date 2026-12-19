@@ -11,14 +11,14 @@ public final class QuestTestState {
         Set<String> completed = new HashSet<>();
         addPrerequisites(service, questId, completed);
         completed.add(questId);
-        return new QuestService.ProgressSnapshot(completed, java.util.Map.of(), Set.of());
+        return new QuestService.ProgressSnapshot(completed, java.util.Map.of(), Set.of(), Set.of());
     }
 
     public static QuestService.ProgressSnapshot withMatrixUnlocked() {
         QuestService.ProgressSnapshot prerequisites = through("main.mv-infrastructure");
         Set<String> completed = new HashSet<>(prerequisites.completed());
         completed.add("side.pattern-matrix");
-        return new QuestService.ProgressSnapshot(completed, java.util.Map.of(), Set.of());
+        return new QuestService.ProgressSnapshot(completed, java.util.Map.of(), Set.of(), Set.of());
     }
 
     private static void addPrerequisites(QuestService service, String questId, Set<String> completed) {

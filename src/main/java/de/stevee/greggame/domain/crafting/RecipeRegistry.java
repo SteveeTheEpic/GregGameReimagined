@@ -1,6 +1,7 @@
 package de.stevee.greggame.domain.crafting;
 
-import java.util.ArrayList;
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -17,13 +18,20 @@ public final class RecipeRegistry {
     private RecipeRegistry() { }
 
     public static synchronized Recipe register(Recipe recipe) {
-        if (recipe == null) throw new IllegalArgumentException("Recipe definition is required");
-        if (RECIPES.containsKey(recipe.id())) {
-            throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
-        }
-        recipe.freeze();
-        RECIPES.put(recipe.id(), recipe);
+        registerAll(Collections.singletonList(recipe));
         return recipe;
+    }
+
+    public static synchronized void registerAll(Collection<Recipe> recipes) {
+        Map<String, Recipe> additions = new LinkedHashMap<>();
+        for (Recipe recipe : recipes) {
+            if (recipe == null) throw new IllegalArgumentException("Recipe definition is required");
+            if (RECIPES.containsKey(recipe.id()) || additions.putIfAbsent(recipe.id(), recipe) != null) {
+                throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
+            }
+        }
+        additions.values().forEach(Recipe::freeze);
+        RECIPES.putAll(additions);
     }
 
     static synchronized void registerProgrammatic(Recipe recipe) {
@@ -33,21 +41,21 @@ public final class RecipeRegistry {
     }
 
     public static Recipe get(String id) {
-        ensureInitialized();
+        ContentBootstrap.initialize();
         synchronized (RecipeRegistry.class) {
             return RECIPES.get(id);
         }
     }
 
     public static Collection<Recipe> all() {
-        ensureInitialized();
+        ContentBootstrap.initialize();
         synchronized (RecipeRegistry.class) {
             return List.copyOf(RECIPES.values());
         }
     }
 
     public static Map<String, Recipe> byId() {
-        ensureInitialized();
+        ContentBootstrap.initialize();
         synchronized (RecipeRegistry.class) {
             return Collections.unmodifiableMap(new LinkedHashMap<>(RECIPES));
         }
@@ -63,7 +71,6 @@ public final class RecipeRegistry {
     }
 
     public static List<String> validate() {
-        ensureInitialized();
         Collection<Recipe> recipes = all();
         return recipes.stream().flatMap(recipe -> {
             java.util.ArrayList<String> errors = new java.util.ArrayList<>();
@@ -79,12 +86,6 @@ public final class RecipeRegistry {
                 errors.add(recipe.id() + ": unregistered machine " + recipe.machine().id());
             }
             return errors.stream();
-        }).toList();
-    }
-
-    private static void ensureInitialized() {
-        if (!ContentBootstrap.isInitialized() && !ContentBootstrap.isInitializing()) {
-            ContentBootstrap.initialize();
-        }
+        }).collect(toReadOnlyList());
     }
 }

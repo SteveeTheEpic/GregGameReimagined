@@ -127,8 +127,8 @@ class ElectricBlastFurnaceTest {
             Items.Wood.restoreQuantity(1);
             Items.Planks.restoreQuantity(0);
             Recipe recipe = Recipe.builder("perfect-overclock-" + UUID.randomUUID())
-                    .input(Items.Wood, 1)
-                    .output(Items.Planks, 1)
+                    .input(Items.Wood.getAmount(1))
+                    .output(Items.Planks.getAmount(1))
                     .machine(furnaceDefinition)
                     .voltage(Energy.VF.HV)
                     .energy(80)

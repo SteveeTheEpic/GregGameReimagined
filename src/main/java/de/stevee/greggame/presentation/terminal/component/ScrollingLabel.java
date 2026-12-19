@@ -5,17 +5,21 @@ import com.googlecode.lanterna.TerminalSize;
 import com.googlecode.lanterna.TerminalTextUtils;
 import com.googlecode.lanterna.TextColor;
 import com.googlecode.lanterna.graphics.ThemeDefinition;
+import de.stevee.greggame.presentation.terminal.render.DesktopTheme;
 import com.googlecode.lanterna.gui2.AbstractComponent;
 import com.googlecode.lanterna.gui2.ComponentRenderer;
 import com.googlecode.lanterna.gui2.TextGUIGraphics;
-import de.stevee.greggame.shared.util.Lists;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.lang.ref.WeakReference;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public class ScrollingLabel extends AbstractComponent<ScrollingLabel> {
+    private static final List<WeakReference<ScrollingLabel>> LABELS = new CopyOnWriteArrayList<>();
+
     String[] lines;
     int scrollOffset = 0;
     private int pauseCounter = 0;
@@ -38,8 +42,17 @@ public class ScrollingLabel extends AbstractComponent<ScrollingLabel> {
         this.foregroundColor = null;
         this.backgroundColor = null;
         this.additionalStyles = EnumSet.noneOf(SGR.class);
-        Lists.registerScrollingLabel(this);
         setText(text);
+        LABELS.add(new WeakReference<>(this));
+    }
+
+    public static void tickAll() {
+        LABELS.removeIf(reference -> {
+            ScrollingLabel label = reference.get();
+            if (label == null) return true;
+            label.tick();
+            return false;
+        });
     }
 
     protected void setLines(String[] lines) {
@@ -97,7 +110,7 @@ public class ScrollingLabel extends AbstractComponent<ScrollingLabel> {
                 ThemeDefinition themeDefinition = component.getThemeDefinition();
                 graphics.applyThemeStyle(themeDefinition.getNormal());
                 if (component.getForegroundColor() != null) {
-                    graphics.setForegroundColor(component.getForegroundColor());
+                    graphics.setForegroundColor(DesktopTheme.semantic(component, component.getForegroundColor()));
                 }
                 if (component.getBackgroundColor() != null) {
                     graphics.setBackgroundColor(component.getBackgroundColor());

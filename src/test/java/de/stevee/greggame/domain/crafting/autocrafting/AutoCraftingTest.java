@@ -67,7 +67,8 @@ class AutoCraftingTest {
             Items.TitaniumPatternMatrix.restoreQuantity(0);
             titaniumPlate.restoreQuantity(2);
             Items.AdvancedComponent.restoreQuantity(1);
-            Energy.setStored(10_000);
+            Energy.setCapacity(recipe.getRequiredEnergy());
+            Energy.setStored(recipe.getRequiredEnergy());
             assertFalse(service.isUnlocked());
 
             var process = recipe.start(1);
@@ -244,7 +245,7 @@ class AutoCraftingTest {
     void plannerRejectsCircularRecipeDependenciesWithoutRecursingForever() {
         Item cyclic = new Item("Circular input " + java.util.UUID.randomUUID());
         String recipeId = "Circular recipe " + java.util.UUID.randomUUID();
-        new de.stevee.greggame.domain.crafting.Recipe(recipeId).addItem(cyclic, 1).addOutput(cyclic, 1);
+        new de.stevee.greggame.domain.crafting.Recipe(recipeId).addItem(cyclic.getAmount(1)).addOutput(cyclic.getAmount(1));
 
         RecipeChainPlanner.PlanException failure = assertThrows(RecipeChainPlanner.PlanException.class,
                 () -> new RecipeChainPlanner().plan(cyclic.name, 1, recipeId));

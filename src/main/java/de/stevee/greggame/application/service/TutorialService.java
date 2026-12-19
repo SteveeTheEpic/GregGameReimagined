@@ -13,7 +13,7 @@ public final class TutorialService extends Service {
             new Step("Machines and processes", "Recipes reserve resources and run through their required machines. Process shows progress, stalled work, and results."),
             new Step("Progression", "Basic hand and primitive crafting lead to the first generator without stored power. Energy management appears when you build it; later machines still enforce their voltage and EU costs."),
             new Step("Saving", "Save Slots manages named saves. The game auto saves and restores the latest valid save when it starts."),
-            new Step("Ready", "That is the essential tour. Auto Crafting becomes available after you craft a Titanium Pattern Matrix.")
+            new Step("Ready", "That is the essential tour. Check the Questbook for your next milestone.")
     );
 
     private int currentStep;

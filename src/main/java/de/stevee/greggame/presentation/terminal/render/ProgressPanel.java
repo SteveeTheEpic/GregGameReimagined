@@ -1,9 +1,9 @@
 package de.stevee.greggame.presentation.terminal.render;
 
+import de.stevee.greggame.presentation.terminal.component.AccentLabel;
 import com.googlecode.lanterna.TerminalSize;
 import com.googlecode.lanterna.gui2.*;
 import de.stevee.greggame.domain.process.GameProcess;
-import de.stevee.greggame.infrastructure.network.MultiplayerService;
 import de.stevee.greggame.presentation.terminal.component.ProgressList;
 import de.stevee.greggame.presentation.terminal.component.HoverActionListBox;
 import lombok.Getter;
@@ -26,8 +26,7 @@ public class ProgressPanel {
     public ProgressPanel(String title) {
         root = new Panel(new BorderLayout());
         Panel header = new Panel(new LinearLayout(Direction.VERTICAL));
-        Label titleLabel = new Label(title);
-        titleLabel.setForegroundColor(com.googlecode.lanterna.TextColor.ANSI.CYAN_BRIGHT);
+        Label titleLabel = new AccentLabel(title);
         header.addComponent(titleLabel);
         header.addComponent(status);
         list = new ProgressList();
@@ -55,13 +54,6 @@ public class ProgressPanel {
     public void setSelectionListener(Consumer<ProgressList.ProcessRow> listener) {
         selectionListener = listener == null ? ignored -> { } : listener;
     }
-    public void setProcesses(List<GameProcess> processes) { list.setProcesses(processes); }
-    public void setRemoteProcesses(List<MultiplayerService.RemoteProcess> processes) {
-        list.setRows(processes.stream().map(process -> ProgressList.ProcessRow.remote(
-                process.id(), process.machineId(), process.recipeName(), process.state(),
-                process.elapsedTicks(), process.durationTicks(), process.parallel(),
-                process.diagnostic())).toList());
-    }
     public void setStatusMessage(String message) {
         String value = message == null ? "" : message;
         if (!status.getText().equals(value)) {
@@ -71,6 +63,12 @@ public class ProgressPanel {
     }
 
     private void showDetails(ProgressList.ProcessRow row) {
+        if (row != null && row.farmingJob() != null) {
+            details.setText("Auto farming | %s\nState: %s — %s\nHarvest cycle: %d%%\nIn stock: %,d"
+                    .formatted(row.recipeName(), row.state(), row.diagnostic(), row.progressPercent(),
+                            row.farmingJob().item().getQuantity()));
+            return;
+        }
         GameProcess process = row == null ? null : row.localProcess();
         if (process == null) {
             details.setText(row == null ? "No process selected."

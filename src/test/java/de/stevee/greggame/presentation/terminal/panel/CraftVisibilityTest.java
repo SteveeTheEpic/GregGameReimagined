@@ -34,9 +34,7 @@ class CraftVisibilityTest {
 
             CraftPanel panel = new CraftPanel(new CraftInfoPanel());
             assertTrue(hasRecipe(panel, "Omnitool Wooden"));
-            assertTrue(hasRecipe(panel, "Titanium Pattern Matrix"),
-                    "The Auto Crafting unlock recipe stays discoverable before its tier is available");
-            assertEquals("[LOCKED] Titanium Pattern Matrix", rowFor(panel, "Titanium Pattern Matrix"));
+            assertFalse(hasRecipe(panel, "Titanium Pattern Matrix"));
             assertFalse(hasRecipe(panel, "Omnitool Maximum Alloy"));
 
             Items.Wood.restoreQuantity(0);
@@ -51,13 +49,22 @@ class CraftVisibilityTest {
             Machines.GENERATORS.get(Progression.Tier.LV).setCount(1);
             Machines.ENERGY_STORAGE.get(Progression.Tier.LV).setCount(1);
             panel.refreshAvailabilityNow();
-            assertTrue(hasRecipe(panel, "Titanium Pattern Matrix"),
-                    "A newly available LV network exposes the next MV progression tier");
+            assertFalse(hasRecipe(panel, "Titanium Pattern Matrix"));
             assertFalse(hasRecipe(panel, "Omnitool Maximum Alloy"));
 
             panel.toggleAdvancedRecipes();
+            Machines.GENERATORS.get(Progression.Tier.MV).setCount(1);
+            Machines.ENERGY_STORAGE.get(Progression.Tier.MV).setCount(1);
+            panel.refreshAvailabilityNow();
+            assertFalse(hasRecipe(panel, "Titanium Pattern Matrix"));
+            assertFalse(hasRecipe(panel, "Blank Crafting Pattern"));
             assertFalse(hasRecipe(panel, "Omnitool Maximum Alloy"),
                     "Advanced view expands the tier range but does not bypass quest locks");
+
+            Machines.GENERATORS.get(Progression.Tier.HV).setCount(1);
+            Machines.ENERGY_STORAGE.get(Progression.Tier.HV).setCount(1);
+            panel.refreshAvailabilityNow();
+            assertEquals("[LOCKED] Titanium Pattern Matrix", rowFor(panel, "Titanium Pattern Matrix"));
         } finally {
             originalGenerators.forEach((tier, count) -> Machines.GENERATORS.get(tier).setCount(count));
             originalStorage.forEach((tier, count) -> Machines.ENERGY_STORAGE.get(tier).setCount(count));

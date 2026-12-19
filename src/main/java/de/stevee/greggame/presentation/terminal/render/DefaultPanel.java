@@ -1,6 +1,7 @@
 package de.stevee.greggame.presentation.terminal.render;
 
 import com.googlecode.lanterna.gui2.*;
+import de.stevee.greggame.presentation.terminal.component.AccentLabel;
 import de.stevee.greggame.presentation.terminal.component.HoverActionListBox;
 import lombok.Getter;
 
@@ -14,8 +15,7 @@ public class DefaultPanel {
 
     public DefaultPanel(String title) {
         root = new Panel(new BorderLayout());
-        header = new Label(title);
-        header.setForegroundColor(com.googlecode.lanterna.TextColor.ANSI.CYAN_BRIGHT);
+        header = new AccentLabel(title);
         headerContent = new Panel(new LinearLayout(Direction.VERTICAL));
         headerContent.addComponent(header);
 

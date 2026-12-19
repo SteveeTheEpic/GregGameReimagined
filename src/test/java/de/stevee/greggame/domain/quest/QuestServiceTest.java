@@ -7,6 +7,7 @@ import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.domain.machine.Machines;
+import de.stevee.greggame.domain.item.Items;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,7 +18,65 @@ class QuestServiceTest {
     private final QuestService quests = QuestService.getInstance();
 
     @Test
-    void campaignIsValidAndStarterObjectivesDoNotCascadeAcrossEvents() {
+    void factoryMilestoneRequiresACompletedRecipeAtTheStationsRatedVoltage() {
+        ContentBootstrap.initialize();
+        var original = quests.snapshot();
+        var lvFactory = Quests.MAIN_LV_FACTORY;
+        try {
+            quests.restore(QuestTestState.through(Quests.MAIN_LV_INFRASTRUCTURE.id()));
+            var recipe = RecipeRegistry.get("Aluminium Plate Forming");
+            assertTrue(recipe.commissions(Machines.BENDER));
+
+            quests.recordRecipeCompleted(recipe.id(), Machines.MACERATOR, java.util.Map.of(), 200);
+            quests.recordRecipeCompleted(recipe.id(), Machines.BENDER, java.util.Map.of(), 0);
+            assertFalse(quests.isObjectiveComplete(lvFactory.id(), 0));
+            assertFalse(quests.hasUnlock(Progression.tierKey(Progression.Tier.MV, "parts")));
+
+            quests.recordRecipeCompleted(recipe.id(), Machines.BENDER, java.util.Map.of(), 200);
+            assertEquals(QuestService.Status.COMPLETED, quests.getStatus(lvFactory.id()));
+            assertTrue(quests.hasUnlock(Progression.tierKey(Progression.Tier.MV, "parts")));
+            var saved = quests.snapshot();
+            quests.restore(QuestService.ProgressSnapshot.empty());
+            quests.restore(saved);
+            assertEquals(QuestService.Status.COMPLETED, quests.getStatus(lvFactory.id()));
+        } finally {
+            quests.restore(original);
+        }
+    }
+
+    @Test
+    void rewardClaimAddsOneChapterEvenWithFullInventory() {
+        ContentBootstrap.initialize();
+        var original = quests.snapshot();
+        int planks = Items.Planks.getQuantity();
+        int coal = Items.Coal.getQuantity();
+        String questId = Quests.MAIN_STARTER_WOOD.id();
+        try {
+            Items.Planks.restoreQuantity(0);
+            Items.Coal.restoreQuantity(Items.Coal.getCapacity());
+            quests.restore(QuestService.ProgressSnapshot.empty());
+            assertThrows(IllegalStateException.class, () -> quests.claimReward(questId));
+
+            quests.recordItemProduced(Items.Wood.id(), 5);
+            assertTrue(quests.hasUnlock("tools.starter"));
+            assertEquals(QuestService.RewardStatus.AVAILABLE, quests.getRewardStatus(questId));
+            assertNull(StoryArchive.claimedReward(questId));
+
+            assertTrue(quests.claimReward(questId));
+            assertFalse(quests.claimReward(questId));
+            assertEquals("last-shift", StoryArchive.claimedReward(questId).id());
+            assertEquals(0, Items.Planks.getQuantity());
+            assertEquals(Items.Coal.getCapacity(), Items.Coal.getQuantity());
+            assertEquals(QuestService.RewardStatus.CLAIMED, quests.getRewardStatus(questId));
+        } finally {
+            Items.Planks.restoreQuantity(planks);
+            Items.Coal.restoreQuantity(coal);
+            quests.restore(original);
+        }
+    }
+
+    @Test
+    void campaignIsValidAndStarterObjectiveAwardsOnlyOnce() {
         ContentBootstrap.initialize();
         var original = quests.snapshot();
         AtomicInteger completions = new AtomicInteger();
@@ -71,10 +130,46 @@ class QuestServiceTest {
             assertEquals(QuestService.Status.COMPLETED, quests.getStatus("main.starter-wood"));
             assertEquals(QuestService.Status.AVAILABLE, quests.getStatus("main.first-tools"));
             assertEquals(QuestService.Status.HIDDEN, quests.getStatus("main.essentials"));
-            assertEquals(1, completions.get(), "One event batch should complete only the quest eligible at its start");
+            assertEquals(1, completions.get(), "Gathering wood should only award the wood quest");
 
             quests.recordItemProduced("Wood", 5);
             assertEquals(1, completions.get(), "Completed quests must not be completed twice");
+        } finally {
+            quests.setCompletionListener(null);
+            quests.restore(original);
+        }
+    }
+
+    @Test
+    void earlyObjectivesUnlockAfterTheirPrerequisitesAndEarnAchievementsAcrossRestore() {
+        ContentBootstrap.initialize();
+        var original = quests.snapshot();
+        var tool = Achievements.visible().stream()
+                .filter(achievement -> achievement.milestone() == Quests.MAIN_FIRST_TOOLS)
+                .findFirst().orElseThrow();
+        AtomicInteger completions = new AtomicInteger();
+        try {
+            quests.restore(QuestService.ProgressSnapshot.empty());
+            quests.recordRecipeCompleted("Omnitool Wooden", Machines.CRAFTING_TABLE, java.util.Map.of(), 0);
+            String toolQuest = Quests.MAIN_FIRST_TOOLS.id();
+            assertEquals(QuestService.Status.HIDDEN, quests.getStatus(toolQuest));
+            assertEquals(1, quests.getProgress(toolQuest, 0));
+            assertFalse(tool.earned());
+
+            var saved = quests.snapshot();
+            quests.restore(QuestService.ProgressSnapshot.empty());
+            quests.restore(saved);
+            quests.setCompletionListener(ignored -> completions.incrementAndGet());
+            quests.recordItemProduced("Wood", 5);
+
+            assertEquals(2, completions.get(), "Both milestones should be awarded exactly once");
+            assertTrue(tool.earned());
+            var completed = quests.snapshot();
+            quests.restore(QuestService.ProgressSnapshot.empty());
+            quests.restore(completed);
+            assertTrue(tool.earned());
+            assertTrue(quests.isObjectiveComplete(toolQuest, 0));
+            assertEquals(2, completions.get(), "Loading the world should not re-award milestones");
         } finally {
             quests.setCompletionListener(null);
             quests.restore(original);

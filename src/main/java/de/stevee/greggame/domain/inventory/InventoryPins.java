@@ -23,11 +23,15 @@ public final class InventoryPins {
     }
 
     public static boolean toggle(Item item) {
+        return toggle(item, true);
+    }
+
+    public static boolean toggle(Item item, boolean creditQuest) {
         synchronized (GameStateLock.LOCK) {
             if (item == null || Items.find(item.name) != item) return false;
             if (PINNED_ITEM_IDS.remove(item.name)) return false;
             PINNED_ITEM_IDS.add(item.name);
-            QuestService.getInstance().recordItemPinned(item.name);
+            if (creditQuest) QuestService.getInstance().recordItemPinned(item.name);
             return true;
         }
     }

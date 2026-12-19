@@ -23,6 +23,7 @@ public final class Quests {
     public static final QuestDefinition MAIN_WORKSHOP = require("main.workshop");
     public static final QuestDefinition MAIN_FUEL = require("main.fuel");
     public static final QuestDefinition MAIN_METALS = require("main.metals");
+    public static final QuestDefinition MAIN_STEAM_WORKSHOP = require("main.steam-workshop");
     public static final QuestDefinition MAIN_STEEL = require("main.steel");
     public static final QuestDefinition MAIN_ULV_PARTS = require("main.ulv-parts");
     public static final QuestDefinition MAIN_FIRST_GENERATOR = require("main.first-generator");
@@ -79,6 +80,19 @@ public final class Quests {
     public static final QuestDefinition MAIN_MAX_INFRASTRUCTURE = require("main.max-infrastructure");
     public static final QuestDefinition MAIN_MAX_FACTORY = require("main.max-factory");
 
+    public static final QuestDefinition SIDE_STEAM_DEMAND = require("side.steam-demand");
+    public static final QuestDefinition SIDE_LV_PRODUCTION_LINES = require("side.lv-production-lines");
+    public static final QuestDefinition SIDE_MV_ALUMINIUM_THROUGHPUT = require("side.mv-aluminium-throughput");
+    public static final QuestDefinition SIDE_HV_BYPRODUCTS = require("side.hv-byproducts");
+    public static final QuestDefinition SIDE_EV_TITANIUM_THROUGHPUT = require("side.ev-titanium-throughput");
+    public static final QuestDefinition SIDE_IV_SHARED_METALLURGY = require("side.iv-shared-metallurgy");
+    public static final QuestDefinition SIDE_DEPOSIT_RIVER_GRAVEL_BAR = require("side.deposit.river-gravel-bar");
+    public static final QuestDefinition SIDE_DEPOSIT_SALT_FLATS = require("side.deposit.salt-flats");
+    public static final QuestDefinition SIDE_DEPOSIT_IRON_RIDGE = require("side.deposit.iron-ridge");
+    public static final QuestDefinition SIDE_DEPOSIT_COPPER_BASIN = require("side.deposit.copper-basin");
+    public static final QuestDefinition SIDE_DEPOSIT_TUNGSTEN_RANGE = require("side.deposit.tungsten-range");
+    public static final QuestDefinition SIDE_DEPOSIT_LEAD_SILVER_BASIN = require("side.deposit.lead-silver-basin");
+
     public static final QuestDefinition SIDE_POWER_STORAGE = require("side.power-storage");
     public static final QuestDefinition SIDE_PIN_ITEM = require("side.pin-item");
     public static final QuestDefinition SIDE_BULK_STEEL = require("side.bulk-steel");
@@ -105,6 +119,14 @@ public final class Quests {
     public static final QuestDefinition SIDE_ENRICHED_NAQUADAH = require("side.enriched-naquadah");
     public static final QuestDefinition SIDE_NAQUADRIA = require("side.naquadria");
     public static final QuestDefinition SIDE_NAQUADAH_FUEL = require("side.naquadah-fuel");
+    public static final QuestDefinition SIDE_STARGATE_SURVEY = require("side.stargate-survey");
+    public static final QuestDefinition SIDE_STARGATE_THERMAL = require("side.stargate-thermal");
+    public static final QuestDefinition SIDE_STARGATE_QUANTUM = require("side.stargate-quantum");
+    public static final QuestDefinition SIDE_STARGATE_POWER = require("side.stargate-power");
+    public static final QuestDefinition SIDE_STARGATE_PARTS = require("side.stargate-parts");
+    public static final QuestDefinition SIDE_STARGATE_COMPRESSION = require("side.stargate-compression");
+    public static final QuestDefinition SIDE_STARGATE_ASSEMBLY = require("side.stargate-assembly");
+    public static final QuestDefinition SIDE_STARGATE_ACTIVATION = require("side.stargate-activation");
 
     private Quests() { }
 
@@ -144,6 +166,33 @@ public final class Quests {
                 .forEach(quest -> errors.add("Quest has no named public definition: " + quest.id()));
         return List.copyOf(errors);
     }
+
+    public static final QuestDefinition SIDE_EV_EXTRACTION = require("side.ev-extraction");
+    public static final QuestDefinition SIDE_EV_SUPPLY = require("side.ev-supply");
+    public static final QuestDefinition SIDE_IV_EXTRACTION = require("side.iv-extraction");
+    public static final QuestDefinition SIDE_IV_SUPPLY = require("side.iv-supply");
+    public static final QuestDefinition SIDE_LUV_EXTRACTION = require("side.luv-extraction");
+    public static final QuestDefinition SIDE_LUV_SUPPLY = require("side.luv-supply");
+    public static final QuestDefinition SIDE_ZPM_EXTRACTION = require("side.zpm-extraction");
+    public static final QuestDefinition SIDE_ZPM_SUPPLY = require("side.zpm-supply");
+    public static final QuestDefinition SIDE_UV_EXTRACTION = require("side.uv-extraction");
+    public static final QuestDefinition SIDE_UV_SUPPLY = require("side.uv-supply");
+    public static final QuestDefinition SIDE_UHV_EXTRACTION = require("side.uhv-extraction");
+    public static final QuestDefinition SIDE_UHV_SUPPLY = require("side.uhv-supply");
+    public static final QuestDefinition SIDE_UEV_EXTRACTION = require("side.uev-extraction");
+    public static final QuestDefinition SIDE_UEV_SUPPLY = require("side.uev-supply");
+    public static final QuestDefinition SIDE_UIV_EXTRACTION = require("side.uiv-extraction");
+    public static final QuestDefinition SIDE_UIV_SUPPLY = require("side.uiv-supply");
+    public static final QuestDefinition SIDE_UMV_EXTRACTION = require("side.umv-extraction");
+    public static final QuestDefinition SIDE_UMV_SUPPLY = require("side.umv-supply");
+    public static final QuestDefinition SIDE_UXV_EXTRACTION = require("side.uxv-extraction");
+    public static final QuestDefinition SIDE_UXV_SUPPLY = require("side.uxv-supply");
+    public static final QuestDefinition SIDE_OPV_EXTRACTION = require("side.opv-extraction");
+    public static final QuestDefinition SIDE_OPV_SUPPLY = require("side.opv-supply");
+    public static final QuestDefinition SIDE_MAX_EXTRACTION = require("side.max-extraction");
+    public static final QuestDefinition SIDE_MAX_SUPPLY = require("side.max-supply");
+    public static final QuestDefinition SIDE_NANOCHIP_COMPLEX = require("side.nanochip-complex");
+    public static final QuestDefinition SIDE_NANO_FORGE = require("side.nano-forge");
 
     private static Map<String, QuestDefinition> load() {
         Map<String, QuestDefinition> quests = new LinkedHashMap<>();

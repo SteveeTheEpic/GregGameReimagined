@@ -27,7 +27,7 @@ public class SearchPanel<T> {
         root = new Panel(new BorderLayout());
 
         search = new TextBox(new TerminalSize(30, 1));
-        search.setTextChangeListener((newText, _) -> applyFilter(newText));
+        search.setTextChangeListener((newText, changedByUser) -> applyFilter(newText));
 
         results = new HoverActionListBox();
 
@@ -70,8 +70,7 @@ public class SearchPanel<T> {
         if (string == null || string.isBlank()) {
             filtered.addAll(all.stream().map(Object::toString).toList());
         } else {
-            ArrayList<String> matches = getMatches(all, string);
-            filtered.addAll(matches);
+            filtered.addAll(getMatches(all, string));
         }
         recalculateResult(selected);
     }
@@ -94,10 +93,8 @@ public class SearchPanel<T> {
 
     private void recalculateResult(String selected) {
         results.clearItems();
-        List<String> r = filtered.stream().toList();
-
-        for (String l : r) {
-            addResult(l);
+        for (String label : List.copyOf(filtered)) {
+            addResult(label);
         }
         int selectedIndex = selected == null ? -1 : filtered.indexOf(selected);
         if (selectedIndex >= 0) results.setSelectedIndex(selectedIndex);

@@ -1,11 +1,21 @@
 package de.stevee.greggame.infrastructure.persistence;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.crafting.autocrafting.AutoCraftingService;
 import de.stevee.greggame.domain.crafting.autocrafting.CraftingPattern;
 import de.stevee.greggame.domain.energy.Energy;
 import de.stevee.greggame.domain.fluid.Fluid;
 import de.stevee.greggame.domain.fluid.FluidRegistry;
+import de.stevee.greggame.domain.item.AutoFarming;
+import de.stevee.greggame.domain.fluid.Fluids;
 import de.stevee.greggame.domain.item.Item;
+import de.stevee.greggame.domain.item.ItemRegistry;
+import de.stevee.greggame.domain.process.GameProcess;
+import de.stevee.greggame.domain.machine.PassiveProcessing;
+import de.stevee.greggame.domain.machine.ProductionStatistics;
+import de.stevee.greggame.domain.machine.SteamSupply;
+import de.stevee.greggame.domain.machine.NanochipComplex;
 import de.stevee.greggame.domain.item.Items;
 import de.stevee.greggame.domain.item.Tool;
 import de.stevee.greggame.domain.inventory.InventoryPins;
@@ -14,11 +24,16 @@ import de.stevee.greggame.domain.crafting.modifier.InputModifier;
 import de.stevee.greggame.domain.crafting.modifier.Modifier;
 import de.stevee.greggame.domain.crafting.modifier.SpeedModifier;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
+import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.domain.quest.QuestService;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.domain.machine.Machine;
+import de.stevee.greggame.domain.machine.MachineCatalog;
+import de.stevee.greggame.domain.machine.MachineDevelopment;
 import de.stevee.greggame.domain.machine.MachineRegistry;
+import de.stevee.greggame.domain.machine.MachineRole;
 import de.stevee.greggame.domain.machine.MachineGroups;
+import de.stevee.greggame.domain.machine.ItemLogistics;
 import de.stevee.greggame.domain.machine.HeatingCoil;
 import de.stevee.greggame.domain.machine.module.Module;
 import de.stevee.greggame.domain.machine.Machines;
@@ -30,11 +45,13 @@ import de.stevee.greggame.domain.state.GameStateLock;
 import de.stevee.greggame.domain.quest.QuestDefinition;
 import de.stevee.greggame.application.service.Service;
 import de.stevee.greggame.application.service.TutorialService;
+import de.stevee.greggame.application.scheduler.OfflineProgress;
 import lombok.Getter;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -50,11 +67,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class SaveService extends Service {
-    private static final int CURRENT_VERSION = 12;
+    public static final String DEVELOPER_SLOT = "Developer Sandbox";
+    private static final int DEVELOPER_CONTENT_REVISION = 2;
+    private static final int CURRENT_VERSION = 14;
     private static final long MAX_SAVE_BYTES = 64L * 1024 * 1024;
     private static final Pattern GENERATION_NAME = Pattern.compile("^(.+)\\.generation-(\\d{20})\\.sav$");
     private static final String AUTOSAVE_INTERVAL_PROPERTY = "greggame.autosaveIntervalSeconds";
@@ -67,15 +88,32 @@ public final class SaveService extends Service {
     private final Path directory;
     private final SaveFailureInjector failureInjector;
     private String currentSlot;
-    private long lastAutosaveNanos = System.nanoTime();
+    private int developerContentRevision;
+    private final LongSupplier nanoTime;
+    private final Supplier<Instant> wallTime;
+    private long lastAutosaveNanos;
     private Instant lastSavedAt;
+    private Instant pausedAt;
+    private volatile OfflineProgress.Result lastOfflineProgress = OfflineProgress.NONE;
 
     public SaveService(Path directory) {
-        this(directory, _ -> { });
+        this(directory, ignored -> { });
     }
 
     public SaveService(Path directory, SaveFailureInjector failureInjector) {
+        this(directory, failureInjector, System::nanoTime);
+    }
+
+    SaveService(Path directory, SaveFailureInjector failureInjector, LongSupplier nanoTime) {
+        this(directory, failureInjector, nanoTime, Instant::now);
+    }
+
+    SaveService(Path directory, SaveFailureInjector failureInjector, LongSupplier nanoTime,
+                Supplier<Instant> wallTime) {
         this.directory = Objects.requireNonNull(directory).toAbsolutePath().normalize();
+        this.nanoTime = Objects.requireNonNull(nanoTime);
+        this.wallTime = Objects.requireNonNull(wallTime);
+        lastAutosaveNanos = nanoTime.getAsLong();
         this.failureInjector = Objects.requireNonNull(failureInjector);
     }
     public static SaveService getInstance() { return INSTANCE; }
@@ -105,7 +143,7 @@ public final class SaveService extends Service {
             for (String id : slotIds) {
                 GenerationScan scan = scanGenerations(id);
                 if (!scan.valid().isEmpty()) {
-                    CommittedSave latest = scan.valid().getFirst();
+                    CommittedSave latest = scan.valid().get(0);
                     String issue = scan.latestGeneration() <= latest.generation() ? null
                             : "A newer save generation is damaged; recovery is available";
                     slots.add(metadata(id, latest.properties(), issue));
@@ -114,7 +152,7 @@ public final class SaveService extends Service {
                 try {
                     Properties properties = readProperties(savePath(id));
                     decode(properties, id);
-                    slots.add(metadata(id, properties, scan.errors().isEmpty() ? null : scan.errors().getFirst()));
+                    slots.add(metadata(id, properties, scan.errors().isEmpty() ? null : scan.errors().get(0)));
                 } catch (IOException | RuntimeException primaryFailure) {
                     Path backup = backupPath(id);
                     if (Files.exists(backup)) {
@@ -153,6 +191,39 @@ public final class SaveService extends Service {
         markSaved(slotId, snapshot.savedAt());
     }
 
+    public synchronized void createDeveloperSave() throws IOException {
+        requirePersistenceAuthority();
+        GameSnapshot seeded;
+        synchronized (GameStateLock.LOCK) {
+            ContentBootstrap.initialize();
+            seeded = developerSnapshot();
+        }
+        saveSnapshot(DEVELOPER_SLOT, seeded, true);
+    }
+
+    public synchronized LoadResult openDeveloperSave() throws IOException {
+        if (MultiplayerService.getInstance().getMode() != MultiplayerService.Mode.LOCAL) {
+            throw new IllegalStateException("Leave multiplayer before opening the developer save");
+        }
+        if (DEVELOPER_SLOT.equals(currentSlot)) return new LoadResult(DEVELOPER_SLOT, false);
+        return switchSave(DEVELOPER_SLOT);
+    }
+
+    public synchronized LoadResult switchSave(String slotId) throws IOException {
+        requirePersistenceAuthority();
+        validateSlotId(slotId);
+        if (slotId.equals(currentSlot)) return new LoadResult(slotId, false);
+        if (currentSlot != null) save(currentSlot);
+        if (DEVELOPER_SLOT.equals(slotId) && !slotExists(slotId)) {
+            try {
+                createDeveloperSave();
+            } catch (FileAlreadyExistsException existing) {
+                // Another save service created the sandbox after the lookup.
+            }
+        }
+        return load(slotId);
+    }
+
     public synchronized void save(String slotId) throws IOException {
         requirePersistenceAuthority();
         GameSnapshot snapshot;
@@ -171,43 +242,74 @@ public final class SaveService extends Service {
         synchronized (GameStateLock.LOCK) {
             ContentBootstrap.initialize();
             validateSlotId(slotId);
-        }
-
-        LoadedSnapshot loaded;
-        if (Files.isDirectory(directory)) {
-            loaded = withSlotLock(slotId, () -> {
-                LoadedSnapshot recovered = loadBestSnapshot(slotId);
-                cleanupTemporaryFiles(slotId);
-                cleanupUncommittedGenerationFiles(slotId);
-                return recovered;
-            });
-        } else {
-            loaded = loadBestSnapshot(slotId);
-        }
-
-        synchronized (GameStateLock.LOCK) {
-            requireNoActiveProcesses();
-            GameSnapshot snapshot = loaded.snapshot();
-            GameSnapshot previous = snapshot(currentSlot == null ? slotId : currentSlot);
-            try {
-                restore(snapshot);
-                if (loaded.migrationNeeded()) {
-                    snapshot = snapshot(slotId);
-                    saveSnapshot(slotId, snapshot);
-                }
-            } catch (IOException | RuntimeException exception) {
-                try {
-                    restore(previous);
-                } catch (RuntimeException rollbackFailure) {
-                    exception.addSuppressed(rollbackFailure);
-                }
-                throw new IOException("Could not restore save '%s'; the active game state was restored"
-                        .formatted(slotId), exception);
+            if (!Files.isDirectory(directory)) {
+                throw new IOException("Cannot load save '%s': no valid committed generation or legacy save"
+                        .formatted(slotId));
             }
-            ProcessManager.getInstance().clearHistory();
-            markSaved(slotId, snapshot.savedAt());
-            return new LoadResult(slotId, loaded.recovered());
+            return withSlotLock(slotId, () -> loadLocked(slotId));
         }
+    }
+
+    private LoadResult loadLocked(String slotId) throws IOException {
+        LoadedSnapshot loaded = loadBestSnapshot(slotId);
+        cleanupTemporaryFiles(slotId);
+        cleanupUncommittedGenerationFiles(slotId);
+        requireNoActiveProcesses();
+        PassiveProcessing.cancelRunningBatches();
+        GameSnapshot snapshot = loaded.snapshot();
+        GameSnapshot previous = snapshot(currentSlot == null ? slotId : currentSlot);
+        boolean refreshSandbox = DEVELOPER_SLOT.equals(slotId)
+                && snapshot.developerContentRevision() < DEVELOPER_CONTENT_REVISION;
+        OfflineProgress.Result offline = OfflineProgress.NONE;
+        try {
+            if (refreshSandbox) snapshot = refreshDeveloperSnapshot(snapshot);
+            restore(snapshot);
+            ProcessManager.getInstance().clearHistory();
+            if (!slotId.equals(currentSlot)) {
+                offline = OfflineProgress.replay(loaded.snapshot().savedAt(), wallTime.get(), () -> {
+                    AutoCraftingService.getInstance().requeueRunningBatches();
+                    PassiveProcessing.cancelRunningBatches();
+                });
+            }
+            if (loaded.migrationNeeded() || refreshSandbox || offline.applied()) {
+                snapshot = snapshot(slotId);
+                failAt(SaveStage.BEFORE_COMMIT_LOCK);
+                saveSnapshotLocked(slotId, snapshot);
+            }
+        } catch (IOException | RuntimeException exception) {
+            try {
+                ProcessManager.getInstance().cancelAll();
+                PassiveProcessing.cancelRunningBatches();
+                restore(previous);
+            } catch (RuntimeException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw new IOException("Could not restore save '%s'; the active game state was restored"
+                    .formatted(slotId), exception);
+        }
+        ProcessManager.getInstance().clearHistory();
+        pausedAt = null;
+        markSaved(slotId, snapshot.savedAt());
+        ProductionStatistics.reset();
+        lastOfflineProgress = offline;
+        return new LoadResult(slotId, loaded.recovered(), offline);
+    }
+
+    public OfflineProgress.Result lastOfflineProgress() { return lastOfflineProgress; }
+
+    public synchronized void markPaused() {
+        if (currentSlot != null && MultiplayerService.getInstance().getMode() == MultiplayerService.Mode.LOCAL) {
+            pausedAt = wallTime.get();
+        }
+    }
+
+    public synchronized OfflineProgress.Result resumeOffline() {
+        Instant since = pausedAt;
+        pausedAt = null;
+        if (since == null || currentSlot == null) return OfflineProgress.NONE;
+        OfflineProgress.Result result = OfflineProgress.replay(since, wallTime.get(), () -> { });
+        if (result.applied()) lastOfflineProgress = result;
+        return result;
     }
 
     public synchronized StartupResult loadLatestOrInitialize() throws IOException {
@@ -227,7 +329,8 @@ public final class SaveService extends Service {
                     String warning = failures.isEmpty() ? null
                             : "Some saves could not be loaded; restored %s instead. %s"
                             .formatted(loaded.slotId(), String.join("; ", failures));
-                    return new StartupResult(loaded.slotId(), false, loaded.recoveredFromBackup(), warning);
+                    return new StartupResult(loaded.slotId(), false, loaded.recoveredFromBackup(), warning,
+                            loaded.offline());
                 } catch (IOException exception) {
                     failures.add("%s: %s".formatted(slot.id(), exception.getMessage()));
                 }
@@ -266,14 +369,14 @@ public final class SaveService extends Service {
         synchronized (GameStateLock.LOCK) {
             ContentBootstrap.initialize();
             if (MultiplayerService.getInstance().isClient()
-                    || currentSlot == null || !ProcessManager.getInstance().getActive().isEmpty()) return false;
-            long now = System.nanoTime();
+                    || currentSlot == null || PassiveProcessing.hasManualProcesses()) return false;
+            long now = nanoTime.getAsLong();
             if (now - lastAutosaveNanos < TimeUnit.MILLISECONDS.toNanos(getAutosaveIntervalMillis())) return false;
             slotId = currentSlot;
             snapshot = snapshot(slotId);
         }
         saveSnapshot(slotId, snapshot);
-        lastAutosaveNanos = System.nanoTime();
+        lastAutosaveNanos = nanoTime.getAsLong();
         lastSavedAt = snapshot.savedAt();
         return true;
     }
@@ -284,7 +387,7 @@ public final class SaveService extends Service {
         String slotId;
         synchronized (GameStateLock.LOCK) {
         if (currentSlot == null) return false;
-        if (!ProcessManager.getInstance().getActive().isEmpty()) return false;
+        if (PassiveProcessing.hasManualProcesses()) return false;
         slotId = currentSlot;
         snapshot = snapshot(slotId);
         }
@@ -325,10 +428,136 @@ public final class SaveService extends Service {
                     shared.energyBaseCapacity(), shared.energyCapacity(), shared.energyStored(),
                     shared.energyProduction(), shared.quantities(), shared.toolTiers(), shared.structures(),
                     shared.heatingCoils(), shared.modules(), shared.machineSettings(), shared.fluidTanks(),
+                    shared.itemBuffers(), shared.itemLinks(),
                     shared.patterns(), shared.requests(), shared.generatorTicks(), localPins,
-                    localTutorialStep, localTutorialComplete, shared.quests(), shared.machineGroups());
+                    localTutorialStep, localTutorialComplete, shared.quests(), shared.machineGroups(),
+                    shared.autoFarmJobs(), 0);
             restore(localUiState);
         }
+    }
+
+    private static GameSnapshot developerSnapshot() {
+        return refreshDeveloperSnapshot(new GameSnapshot(DEVELOPER_SLOT, Instant.now(), 0, 10_000,
+                10_000, BigInteger.ZERO, 0, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), List.of(), List.of(), List.of(), Map.of(), List.of(), 0, true,
+                QuestService.ProgressSnapshot.empty(), Map.of(), Map.of(), 0));
+    }
+
+    private static GameSnapshot refreshDeveloperSnapshot(GameSnapshot source) {
+        Map<String, Integer> quantities = new LinkedHashMap<>(source.quantities());
+        Map<String, Integer> toolTiers = new LinkedHashMap<>(source.toolTiers());
+        Map<String, StructureSnapshot> structures = new LinkedHashMap<>(source.structures());
+        Map<String, Integer> coils = new LinkedHashMap<>(source.heatingCoils());
+        Map<String, Map<String, Long>> fluidTanks = new LinkedHashMap<>(source.fluidTanks());
+        Map<String, ItemBuffersSnapshot> itemBuffers = new LinkedHashMap<>(source.itemBuffers());
+        Map<String, MachineSettingsSnapshot> settings = new LinkedHashMap<>(source.machineSettings());
+        Map<Item, Integer> largestBatchInputs = new HashMap<>();
+        RecipeRegistry.all().stream().filter(Recipe::isImmutable).forEach(recipe ->
+                recipe.itemInputs().forEach((item, amount) -> largestBatchInputs.merge(item, amount, Math::max)));
+        Set<Machine> developed = new HashSet<>();
+        settings.forEach((id, config) -> {
+            if (config.developmentTier() == 4) developed.add(MachineRegistry.definitionForInstanceId(id));
+        });
+        long capacity = source.energyBaseCapacity();
+        for (Item item : Items.Items_List) {
+            if (item instanceof CraftingPattern) continue;
+            if (item instanceof Tool tool) toolTiers.put(item.id(), tool.getTier());
+            if (!(item instanceof Machine machine)) {
+                int stock = item == Items.IRON_INGOT ? 2_000_000
+                        : item == Items.COPPER_INGOT ? 500_000 : 512;
+                quantities.merge(item.id(), Math.min(Math.max(stock, largestBatchInputs.getOrDefault(item, 0)),
+                        item.getCapacity()), Math::max);
+                continue;
+            }
+            int count = quantities.getOrDefault(machine.id(), 0);
+            int minimum = machine == Machines.NONE ? 2 : 1;
+            while (count < minimum) {
+                seedDeveloperMachine(machine, ++count, false, structures, coils, fluidTanks, settings);
+            }
+            if (MachineDevelopment.forMachine(machine) != null && !developed.contains(machine)
+                    && count < machine.getCapacity()) {
+                seedDeveloperMachine(machine, ++count, true, structures, coils, fluidTanks, settings);
+            }
+            quantities.put(machine.id(), count);
+            if (machine.isEnergyStorage()) {
+                long perBuffer = machine.getEnergyStorageCapacity();
+                capacity = perBuffer > (Long.MAX_VALUE - capacity) / count
+                        ? Long.MAX_VALUE : capacity + perBuffer * count;
+            }
+        }
+        var campaign = QuestService.getInstance().completedCampaignSnapshot();
+        var quests = new QuestService.ProgressSnapshot(campaign.completed(), source.quests().progress(),
+                campaign.unlocked(), source.quests().claimed());
+        return new GameSnapshot(DEVELOPER_SLOT, Instant.now(), SNAPSHOT_SEQUENCE.incrementAndGet(),
+                source.energyBaseCapacity(), capacity, source.energyStored().max(BigInteger.valueOf(capacity)),
+                source.energyProduction(), quantities, toolTiers, structures, coils, source.modules(), settings, fluidTanks,
+                itemBuffers, source.itemLinks(),
+                source.patterns(), source.requests(), source.generatorTicks(), source.pinnedItemIds(),
+                source.tutorialStep(), true, quests, source.machineGroups(), source.autoFarmJobs(), DEVELOPER_CONTENT_REVISION);
+    }
+
+    private static void seedDeveloperMachine(Machine machine, int number, boolean developed,
+                                             Map<String, StructureSnapshot> structures, Map<String, Integer> coils,
+                                             Map<String, Map<String, Long>> fluidTanks,
+                                             Map<String, MachineSettingsSnapshot> settings) {
+        String id = machine.id() + ".instance." + number;
+        if (machine.isMultiblock()) {
+            var assembly = machine.getAssembly();
+            var structure = assembly.getDefinition();
+            boolean installCoils = machine.hasHeatingCoils();
+            if (installCoils) coils.put(id, HeatingCoil.TRITANIUM.tier());
+            Map<String, Integer> parts = new LinkedHashMap<>();
+            structure.standardParts(installCoils).forEach((part, count) -> parts.put(part.name(), count));
+            if (machine == Machines.NANOCHIP_ASSEMBLY_COMPLEX) parts.put(MachinePart.FLUID_INPUT.name(), 2);
+            structures.put(id, new StructureSnapshot(assembly.getTier(),
+                    structure.requiredCasing(), structure.requiredCasingCount(), parts));
+        }
+        var fluids = developed ? developerProgramFluids(machine) : developerFluids(machine);
+        if (!fluids.isEmpty()) fluidTanks.put(id, fluids);
+        if (developed) {
+            int ceiling = machine.getMaximumOperatingTier().ordinal();
+            settings.put(id, new MachineSettingsSnapshot(machine.getVoltageTier().ordinal(), ceiling, ceiling,
+                    true, machine.getMaxParallel(), machine.displayName() + " · Tier IV", false, "", false, false,
+                    4, 4, "", ""));
+        }
+    }
+
+    private static Map<String, Long> developerProgramFluids(Machine machine) {
+        Map<String, Long> doses = new LinkedHashMap<>();
+        var programs = MachineCatalog.developmentPrograms(machine);
+        for (Recipe recipe : programs) {
+            recipe.fluidInputs().forEach((fluid, amount) -> doses.merge(fluid.id(), amount, Math::max));
+        }
+        long input = doses.values().stream().mapToLong(Long::longValue).sum();
+        long output = programs.stream()
+                .mapToLong(recipe -> recipe.fluidOutputs().values().stream().mapToLong(Long::longValue).sum())
+                .max().orElse(0);
+        long batches = Math.max(1, Math.min(4, machine.getFluidTank().capacity() / Math.max(1, input + output)));
+        doses.replaceAll((fluid, amount) -> amount * batches);
+        return doses;
+    }
+
+    private static Map<String, Long> developerFluids(Machine machine) {
+        if (machine == Machines.NANOCHIP_ASSEMBLY_COMPLEX) {
+            return Map.of(Fluids.PURIFIED_WATER_3.id(), 64_000L, Fluids.PURIFIED_WATER_4.id(), 64_000L,
+                    Fluids.PURIFIED_WATER_5.id(), 64_000L, Fluids.PURIFIED_WATER_6.id(), 64_000L,
+                    Fluids.PURIFIED_WATER_7.id(), 64_000L, Fluids.PURIFIED_WATER_8.id(), 64_000L);
+        }
+        long volume = machine.getFluidTank().capacity() / 2;
+        if (volume < 1) return Map.of();
+        var fuel = machine.getGeneratorFuelFluid();
+        if (fuel != null) return Map.of(fuel.id(), volume);
+
+        var inputs = new TreeSet<String>();
+        for (var recipe : MachineCatalog.supportedRecipes(machine)) {
+            recipe.fluidInputs().keySet().forEach(fluid -> inputs.add(fluid.id()));
+        }
+        if (inputs.isEmpty()) return Map.of();
+        long amount = volume / inputs.size();
+        if (amount == 0) return Map.of();
+        Map<String, Long> fluids = new LinkedHashMap<>();
+        inputs.forEach(id -> fluids.put(id, amount));
+        return fluids;
     }
 
     private GameSnapshot snapshot(String name) throws IOException {
@@ -344,6 +573,7 @@ public final class SaveService extends Service {
         Map<String, Integer> heatingCoils = new LinkedHashMap<>();
         Map<String, List<ModuleSnapshot>> modules = new LinkedHashMap<>();
         Map<String, Map<String, Long>> fluidTanks = new LinkedHashMap<>();
+        Map<String, ItemBuffersSnapshot> itemBuffers = new LinkedHashMap<>();
         Map<String, MachineSettingsSnapshot> machineSettings = new LinkedHashMap<>();
         for (Machine machine : MachineRegistry.allInstances()) {
             if (machine.getHeatingCoil() != null) {
@@ -351,6 +581,11 @@ public final class SaveService extends Service {
             }
             Map<String, Long> fluids = machine.getFluidTank().snapshot();
             if (!fluids.isEmpty()) fluidTanks.put(machine.id(), fluids);
+            Map<String, Integer> inputItems = machine.getItemInputBuffer().snapshot();
+            Map<String, Integer> outputItems = machine.getItemOutputBuffer().snapshot();
+            if (!inputItems.isEmpty() || !outputItems.isEmpty()) {
+                itemBuffers.put(machine.id(), new ItemBuffersSnapshot(inputItems, outputItems));
+            }
             if (!machine.getModules().equals(machine.getDefinition().getModules())) {
                 List<ModuleSnapshot> installed = createInstalled(machine);
                 modules.put(machine.id(), installed);
@@ -359,13 +594,22 @@ public final class SaveService extends Service {
             MachineSettingsSnapshot settings = new MachineSettingsSnapshot(
                     machine.getVoltageTier().ordinal(), machine.getMaximumOperatingTier().ordinal(),
                     machine.getEnergyHatchTier().ordinal(), machine.isOverclockingEnabled(),
-                    machine.getMaxParallel(), machine.getCustomName());
+                    machine.getMaxParallel(), machine.getCustomName(), machine.isProductionPaused(),
+                    machine.getRepeatRecipeId(), machine.isFluidLogisticsEnabled(), machine.isItemLogisticsEnabled(),
+                    machine.getAmperageMultiplier(),
+                    machine.getDevelopmentTier(),
+                    definition == Machines.NANOCHIP_ASSEMBLY_COMPLEX
+                    ? machine.nanochip().encode() : "", machine.getSteamSourceId());
             if (settings.voltageTier() != definition.getVoltageTier().ordinal()
                     || settings.maximumOperatingTier() != definition.getMaximumOperatingTier().ordinal()
                     || settings.energyHatchTier() != definition.getEnergyHatchTier().ordinal()
                     || settings.overclockingEnabled() != definition.isOverclockingEnabled()
                     || settings.maxParallel() != definition.getMaxParallel()
-                    || !settings.customName().isEmpty()) {
+                    || settings.productionPaused() || settings.fluidLogisticsEnabled() || settings.itemLogisticsEnabled()
+                    || settings.amperageMultiplier() != 1
+                    || settings.developmentTier() != 1
+                    || !settings.customName().isEmpty() || !settings.repeatRecipe().isEmpty()
+                    || !settings.nanochip().isEmpty() || !settings.steamSource().isEmpty()) {
                 machineSettings.put(machine.id(), settings);
             }
             if (machine.isMultiblock()) {
@@ -377,14 +621,15 @@ public final class SaveService extends Service {
                 if (!isDefaultStructure(machine, structure)) structures.put(machine.id(), structure);
             }
         }
-        return new GameSnapshot(name, Instant.now(), SNAPSHOT_SEQUENCE.incrementAndGet(),
-                Energy.getBaseCapacity(), Energy.getCapacity(), Energy.getStored(),
+        return new GameSnapshot(name, wallTime.get(), SNAPSHOT_SEQUENCE.incrementAndGet(),
+                Energy.getBaseCapacity(), Energy.getCapacity(), Energy.getStoredExact(),
                 Energy.getProduction(), quantities, toolTiers, structures, heatingCoils, modules, machineSettings,
-                fluidTanks,
+                fluidTanks, itemBuffers, ItemLogistics.snapshot(),
                 autoCrafting.snapshotPatterns(), autoCrafting.snapshotRequests(),
                 Energy.snapshotGeneratorTicks(), InventoryPins.snapshot(),
                 TutorialService.getInstance().getCurrentStep(), TutorialService.getInstance().isCompleted(),
-                QuestService.getInstance().snapshot(), MachineGroups.snapshot());
+                QuestService.getInstance().snapshot(), MachineGroups.snapshot(), AutoFarming.snapshot(),
+                DEVELOPER_SLOT.equals(name) ? developerContentRevision : 0);
     }
 
     private static List<ModuleSnapshot> createInstalled(Machine machine) {
@@ -422,7 +667,7 @@ public final class SaveService extends Service {
         cleanupTemporaryFiles(slotId);
         GenerationScan existing = scanGenerations(slotId);
         if (!existing.valid().isEmpty()) {
-            GameSnapshot latest = decode(existing.valid().getFirst().properties(), slotId);
+            GameSnapshot latest = decode(existing.valid().get(0).properties(), slotId);
             if (snapshot.savedAt().isBefore(latest.savedAt())
                     || snapshot.savedAt().equals(latest.savedAt())
                     && snapshot.sequence() <= latest.sequence()) {
@@ -502,7 +747,7 @@ public final class SaveService extends Service {
     private void markSaved(String slotId, Instant savedAt) {
         currentSlot = slotId;
         lastSavedAt = savedAt;
-        lastAutosaveNanos = System.nanoTime();
+        lastAutosaveNanos = nanoTime.getAsLong();
     }
 
     private static void requirePersistenceAuthority() {
@@ -517,14 +762,19 @@ public final class SaveService extends Service {
         properties.setProperty("meta.name", snapshot.name());
         properties.setProperty("meta.savedAt", snapshot.savedAt().toString());
         properties.setProperty("meta.snapshotSequence", Long.toString(snapshot.sequence()));
+        if (snapshot.developerContentRevision() > 0) {
+            properties.setProperty("developer.contentRevision", Integer.toString(snapshot.developerContentRevision()));
+        }
         properties.setProperty("energy.capacity", Long.toString(snapshot.energyCapacity()));
         properties.setProperty("energy.baseCapacity", Long.toString(snapshot.energyBaseCapacity()));
-        properties.setProperty("energy.stored", Long.toString(snapshot.energyStored()));
+        properties.setProperty("energy.stored", snapshot.energyStored().toString());
         properties.setProperty("energy.production", Long.toString(snapshot.energyProduction()));
+        snapshot.autoFarmJobs().forEach((item, ticks) ->
+                properties.setProperty("farming.job." + encodeId(item.id()), Integer.toString(ticks)));
         Map<String, Integer> activeGenerators = snapshot.generatorTicks().entrySet().stream()
                 .filter(entry -> entry.getValue() > 0)
                 .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
-                        (first, _) -> first, LinkedHashMap::new));
+                        (first, duplicate) -> first, LinkedHashMap::new));
         properties.setProperty("energy.generatorCount", Integer.toString(activeGenerators.size()));
         int generatorIndex = 0;
         for (Map.Entry<String, Integer> generator : activeGenerators.entrySet()) {
@@ -535,7 +785,7 @@ public final class SaveService extends Service {
         Map<String, Map<String, Long>> occupiedTanks = snapshot.fluidTanks().entrySet().stream()
                 .filter(entry -> !entry.getValue().isEmpty())
                 .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
-                        (first, _) -> first, LinkedHashMap::new));
+                        (first, duplicate) -> first, LinkedHashMap::new));
         properties.setProperty("fluids.machineCount", Integer.toString(occupiedTanks.size()));
         int tankIndex = 0;
         for (Map.Entry<String, Map<String, Long>> tank : occupiedTanks.entrySet()) {
@@ -549,6 +799,7 @@ public final class SaveService extends Service {
                 properties.setProperty(fluidPrefix + "amount", Long.toString(fluid.getValue()));
             }
         }
+        encodeItemLogistics(properties, snapshot.itemBuffers(), snapshot.itemLinks());
         properties.setProperty("inventory.pins.count", Integer.toString(snapshot.pinnedItemIds().size()));
         for (int i = 0; i < snapshot.pinnedItemIds().size(); i++) {
             properties.setProperty("inventory.pins." + i, encodeId(snapshot.pinnedItemIds().get(i)));
@@ -560,8 +811,7 @@ public final class SaveService extends Service {
             }
         });
         snapshot.structures().forEach((name, structure) -> {
-            Machine machine = MachineRegistry.instanceById(name);
-            if (machine == null) machine = MachineRegistry.get(name);
+            Machine machine = MachineRegistry.definitionForInstanceId(name);
             if (machine == null) return;
             String prefix = "structure." + encodeId(name) + ".";
             properties.setProperty(prefix + "tier", Integer.toString(structure.tier()));
@@ -587,6 +837,18 @@ public final class SaveService extends Service {
                 properties.setProperty(prefix + "overclockingEnabled",
                         Boolean.toString(settings.overclockingEnabled()));
                 properties.setProperty(prefix + "maxParallel", Integer.toString(settings.maxParallel()));
+                if (settings.productionPaused()) properties.setProperty(prefix + "productionPaused", "true");
+                if (settings.fluidLogisticsEnabled()) properties.setProperty(prefix + "fluidLogistics", "true");
+                if (settings.itemLogisticsEnabled()) properties.setProperty(prefix + "itemLogistics", "true");
+                if (!settings.steamSource().isEmpty()) properties.setProperty(prefix + "steamSource", settings.steamSource());
+                if (settings.amperageMultiplier() != 1) {
+                    properties.setProperty(prefix + "amperageMultiplier", Integer.toString(settings.amperageMultiplier()));
+                }
+                if (settings.developmentTier() != 1) {
+                    properties.setProperty(prefix + "developmentTier", Integer.toString(settings.developmentTier()));
+                }
+                if (!settings.repeatRecipe().isEmpty()) properties.setProperty(prefix + "repeatRecipe", settings.repeatRecipe());
+                if (!settings.nanochip().isEmpty()) properties.setProperty(prefix + "nanochip", settings.nanochip());
                 if (!settings.customName().isEmpty()) {
                     properties.setProperty(prefix + "customName", settings.customName());
                 }
@@ -655,6 +917,11 @@ public final class SaveService extends Service {
         for (String questId : snapshot.completed()) {
             properties.setProperty("quests.completed." + completedIndex++, encodeId(questId));
         }
+        properties.setProperty("quests.claimed.count", Integer.toString(snapshot.claimed().size()));
+        int claimedIndex = 0;
+        for (String questId : snapshot.claimed()) {
+            properties.setProperty("quests.claimed." + claimedIndex++, encodeId(questId));
+        }
         int progressCount = snapshot.progress().values().stream()
                 .mapToInt(values -> (int) values.values().stream().filter(value -> value > 0).count()).sum();
         properties.setProperty("quests.progress.count", Integer.toString(progressCount));
@@ -670,7 +937,7 @@ public final class SaveService extends Service {
         }
         Set<String> initialUnlocks = QuestService.ProgressSnapshot.empty().unlocked();
         List<String> modifiedUnlocks = snapshot.unlocked().stream()
-                .filter(unlock -> !initialUnlocks.contains(unlock)).toList();
+                .filter(unlock -> !initialUnlocks.contains(unlock)).collect(toReadOnlyList());
         properties.setProperty("quests.unlocks.count", Integer.toString(modifiedUnlocks.size()));
         int unlockIndex = 0;
         for (String unlock : modifiedUnlocks) {
@@ -742,10 +1009,15 @@ public final class SaveService extends Service {
         }
         long capacity = parseLong(properties, "energy.capacity");
         long baseCapacity = version >= 5 ? parseLong(properties, "energy.baseCapacity") : capacity;
-        long stored = parseLong(properties, "energy.stored");
+        BigInteger stored;
+        try {
+            stored = new BigInteger(required(properties, "energy.stored"));
+        } catch (NumberFormatException exception) {
+            throw new IOException("Invalid stored energy in save", exception);
+        }
         long production = parseLong(properties, "energy.production");
         if (baseCapacity < 1 || baseCapacity > capacity
-                || stored < 0 || stored > capacity || production < 0) {
+                || stored.signum() < 0 || production < 0) {
             throw new IOException("Invalid energy values in save");
         }
 
@@ -777,6 +1049,10 @@ public final class SaveService extends Service {
             if (item instanceof CraftingPattern && !savedPatternItems.contains(item.name)) continue;
             if (quantities.containsKey(item.name)) continue;
             quantities.put(item.name, defaultItemQuantity(item));
+        }
+        if (quantities.getOrDefault(Machines.EVENT_HORIZON_CAPACITOR.id(), 0) == 0
+                && stored.compareTo(BigInteger.valueOf(capacity)) > 0) {
+            throw new IOException("Stored energy exceeds the finite buffer capacity");
         }
         if (version < 6) migrateLegacyWoodenTools(quantities);
 
@@ -818,18 +1094,45 @@ public final class SaveService extends Service {
         Map<String, List<ModuleSnapshot>> modules = decodeModules(properties);
         Map<String, Map<String, Long>> fluidTanks = version >= 8
                 ? decodeFluidTanks(properties) : Map.of();
+        Map<String, ItemBuffersSnapshot> itemBuffers = version >= 14
+                ? decodeItemBuffers(properties, quantities) : Map.of();
+        List<ItemLogistics.LinkSnapshot> itemLinks = version >= 14
+                ? decodeItemLinks(properties, quantities) : List.of();
         Map<String, List<String>> machineGroups = version >= 12
                 ? decodeMachineGroups(properties, quantities) : Map.of();
         QuestService.ProgressSnapshot questSnapshot = version >= 7
-                ? decodeQuestState(properties) : migrateLegacyQuestState(quantities);
+                ? decodeQuestState(properties, version) : migrateLegacyQuestState(quantities);
         long snapshotSequence = version >= 9 ? parseLong(properties, "meta.snapshotSequence") : 0;
         if (snapshotSequence < 0 || version >= 9 && snapshotSequence == 0) {
             throw new IOException("Invalid snapshot sequence");
         }
         return new GameSnapshot(name, savedAt, snapshotSequence, baseCapacity, capacity, stored, production,
-                quantities, toolTiers, structures, heatingCoils, modules, machineSettings, fluidTanks, patterns, requests,
+                quantities, toolTiers, structures, heatingCoils, modules, machineSettings, fluidTanks,
+                itemBuffers, itemLinks, patterns, requests,
                 generatorTicks, pinnedItemIds, tutorialStep, tutorialComplete,
-                questSnapshot, machineGroups);
+                questSnapshot, machineGroups, decodeAutoFarmJobs(properties),
+                DEVELOPER_SLOT.equals(name) ? optionalInt(properties, "developer.contentRevision") : 0);
+    }
+
+    private static Map<Item, Integer> decodeAutoFarmJobs(Properties properties) throws IOException {
+        String prefix = "farming.job.";
+        Map<Item, Integer> jobs = new LinkedHashMap<>();
+        for (String key : properties.stringPropertyNames().stream().filter(name -> name.startsWith(prefix)).sorted().toList()) {
+            String id = decodeId(key.substring(prefix.length()));
+            Item item = ItemRegistry.get(id);
+            int ticks = parseInt(properties, key);
+            if (item == null || !item.farmable || ticks < 0 || ticks >= GameProcess.TICKS_PER_SECOND
+                    || jobs.putIfAbsent(item, ticks) != null) {
+                throw new IOException("Invalid auto farming job: " + id);
+            }
+        }
+        String legacy = properties.getProperty("farming.automaticTarget");
+        if (legacy != null && jobs.isEmpty()) {
+            Item item = ItemRegistry.get(legacy);
+            if (item == null || !item.farmable) throw new IOException("Invalid auto farming resource: " + legacy);
+            jobs.put(item, 0);
+        }
+        return jobs;
     }
 
     private static Map<String, List<String>> decodeMachineGroups(
@@ -868,12 +1171,13 @@ public final class SaveService extends Service {
 
     private static boolean isSavedMachineInstance(String machineId, Machine definition,
                                                    Map<String, Integer> quantities) {
+        if (definition == null) return false;
         String prefix = definition.id() + ".instance.";
         if (!machineId.startsWith(prefix)) return false;
         try {
             long instanceNumber = Long.parseLong(machineId.substring(prefix.length()));
             return instanceNumber > 0
-                    && instanceNumber <= quantities.getOrDefault(definition.name, definition.getCount());
+                    && instanceNumber <= quantities.getOrDefault(definition.name, defaultItemQuantity(definition));
         } catch (NumberFormatException exception) {
             return false;
         }
@@ -906,6 +1210,60 @@ public final class SaveService extends Service {
             int maxParallel = parseInt(properties, prefix + "maxParallel");
             String customName = properties.getProperty(prefix + "customName", "");
             boolean overclocking = parseBoolean(properties, prefix + "overclockingEnabled");
+            boolean paused = properties.containsKey(prefix + "productionPaused")
+                    && parseBoolean(properties, prefix + "productionPaused");
+            String repeatRecipe = properties.getProperty(prefix + "repeatRecipe", "");
+            boolean fluidLogistics = properties.containsKey(prefix + "fluidLogistics")
+                    && parseBoolean(properties, prefix + "fluidLogistics");
+            boolean itemLogistics = properties.containsKey(prefix + "itemLogistics")
+                    && parseBoolean(properties, prefix + "itemLogistics");
+            String steamSource = properties.getProperty(prefix + "steamSource", "");
+            if (!steamSource.isEmpty()) {
+                Machine supplier = MachineRegistry.definitionForInstanceId(steamSource);
+                if (!SteamSupply.canReceive(definition) || supplier == null
+                        || steamSource.equals(supplier.id()) || !SteamSupply.canSupply(supplier)) {
+                    throw new IOException("Invalid steam pipe for " + id);
+                }
+            }
+            int amperageMultiplier = properties.containsKey(prefix + "amperageMultiplier")
+                    ? parseInt(properties, prefix + "amperageMultiplier") : 1;
+            int developmentTier = properties.containsKey(prefix + "developmentTier")
+                    ? parseInt(properties, prefix + "developmentTier") : 1;
+            if (!definition.supportsDevelopmentTier(developmentTier)) {
+                throw new IOException("Invalid development tier for " + id);
+            }
+            if (amperageMultiplier != 1 && (amperageMultiplier != 2 && amperageMultiplier != 4 && amperageMultiplier != 8
+                    || !definition.isMultiblock() || definition.getRole() != MachineRole.PRODUCTION
+                    || definition == Machines.NANOCHIP_ASSEMBLY_COMPLEX)) {
+                throw new IOException("Invalid amperage multiplier for " + id);
+            }
+            String nanochip = properties.getProperty(prefix + "nanochip", "");
+            if (!nanochip.isEmpty()) {
+                if (definition != Machines.NANOCHIP_ASSEMBLY_COMPLEX) throw new IOException("Invalid nanochip controller " + id);
+                try {
+                    NanochipComplex.validate(nanochip);
+                } catch (IllegalArgumentException exception) {
+                    throw new IOException("Invalid nanochip settings for " + id, exception);
+                }
+            }
+            if (!repeatRecipe.isEmpty()) {
+                var recipe = RecipeRegistry.get(repeatRecipe);
+                if (!PassiveProcessing.supports(definition, recipe)) {
+                    if (!wasMovedResourceRecipe(definition, recipe) && !wasMovedNanoForgeRecipe(definition, recipe)) {
+                        throw new IOException("Invalid repeat recipe for " + id);
+                    }
+                    repeatRecipe = "";
+                }
+            }
+            if (paused && definition.getRole() != MachineRole.PRODUCTION) {
+                throw new IOException("Invalid production pause for " + id);
+            }
+            if (fluidLogistics && definition.getFluidTank().capacity() == 0) {
+                throw new IOException("Fluid logistics requires a machine tank for " + id);
+            }
+            if (itemLogistics && definition.getRole() != MachineRole.PRODUCTION) {
+                throw new IOException("Item logistics requires a production machine for " + id);
+            }
             if (voltageTier < 0 || voltageTier >= Energy.VF.values().length
                     || maximumOperatingTier < 0 || maximumOperatingTier >= Energy.VF.values().length
                     || energyHatchTier < 0 || energyHatchTier >= Energy.VF.values().length
@@ -916,12 +1274,38 @@ public final class SaveService extends Service {
                 throw new IOException("Invalid settings for machine instance " + id);
             }
             settingsById.put(id, new MachineSettingsSnapshot(
-                    voltageTier, maximumOperatingTier, energyHatchTier, overclocking, maxParallel, customName));
+                    voltageTier, maximumOperatingTier, energyHatchTier, overclocking, maxParallel, customName, paused,
+                    repeatRecipe, fluidLogistics, itemLogistics, amperageMultiplier, developmentTier,
+                    nanochip, steamSource));
         }
         return Map.copyOf(settingsById);
     }
 
-    private static QuestService.ProgressSnapshot decodeQuestState(Properties properties) throws IOException {
+    private static boolean wasMovedResourceRecipe(Machine previousMachine, Recipe recipe) {
+        if (recipe == null || !recipe.isResourceExtraction()) return false;
+        var tier = Progression.getInstance().tierForVoltage(recipe.voltage().ordinal());
+        if (tier.ordinal() < Progression.Tier.UV.ordinal()
+                || !recipe.id().equals(tier.getVoltage() + " Resource Extraction")
+                || recipe.machine() != Machines.resourceExtractor(tier)) return false;
+        Machine previousExtractor = switch (tier) {
+            case UHV -> MachineRegistry.get("Large " + Machines.EVENT_HORIZON_FORGE.id());
+            case UEV -> MachineRegistry.get("Large " + Machines.EXOTIC_MATTER_ASSEMBLER.id());
+            default -> Machines.TIER_PLANTS.get(tier);
+        };
+        return previousMachine == previousExtractor;
+    }
+
+    private static boolean wasMovedNanoForgeRecipe(Machine previousMachine, Recipe recipe) {
+        if (previousMachine != Machines.NANO_FORGE || recipe == null) return false;
+        var outputs = recipe.itemOutputs();
+        if (recipe.machine() == Machines.EVENT_HORIZON_FORGE) return outputs.containsKey(Items.FOUNDRY_STOCK);
+        return recipe.machine() == Machines.BLACK_HOLE_COMPRESSOR
+                && (outputs.containsKey(Items.SILICON_WAFER_SINGULARITY)
+                || outputs.containsKey(Items.COPPER_WIRE_SINGULARITY)
+                || outputs.containsKey(Items.MAGMATTER_PLATE_SINGULARITY));
+    }
+
+    private static QuestService.ProgressSnapshot decodeQuestState(Properties properties, int version) throws IOException {
         int completedCount = parseInt(properties, "quests.completed.count");
         if (completedCount < 0 || completedCount > 100_000) throw new IOException("Invalid completed quest count");
         Set<String> completed = new LinkedHashSet<>();
@@ -960,7 +1344,16 @@ public final class SaveService extends Service {
                 throw new IOException("Duplicate quest unlock: " + unlock);
             }
         }
-        return new QuestService.ProgressSnapshot(completed, progress, unlocks);
+        Set<String> claimed = new LinkedHashSet<>();
+        int claimedCount = version >= 13 ? parseInt(properties, "quests.claimed.count") : 0;
+        if (claimedCount < 0 || claimedCount > 100_000) throw new IOException("Invalid claimed quest reward count");
+        for (int i = 0; i < claimedCount; i++) {
+            String id = decodeId(required(properties, "quests.claimed." + i));
+            if (QuestService.getInstance().getDefinition(id) != null && !claimed.add(id)) {
+                throw new IOException("Duplicate claimed quest reward: " + id);
+            }
+        }
+        return new QuestService.ProgressSnapshot(completed, progress, unlocks, claimed);
     }
 
     private static QuestService.ProgressSnapshot migrateLegacyQuestState(Map<String, Integer> quantities) {
@@ -997,7 +1390,7 @@ public final class SaveService extends Service {
             unlocks.add("automation.patterns");
         }
         unlocks.removeIf(key -> !QuestService.getInstance().isKnownUnlock(key));
-        return new QuestService.ProgressSnapshot(Set.of(), Map.of(), unlocks);
+        return new QuestService.ProgressSnapshot(Set.of(), Map.of(), unlocks, Set.of());
     }
 
     private static void migrateLegacyWoodenTools(Map<String, Integer> quantities) throws IOException {
@@ -1354,23 +1747,137 @@ public final class SaveService extends Service {
         return Map.copyOf(tanks);
     }
 
+    private static void encodeItemLogistics(Properties properties, Map<String, ItemBuffersSnapshot> buffers,
+                                            List<ItemLogistics.LinkSnapshot> links) {
+        properties.setProperty("items.bufferMachineCount", Integer.toString(buffers.size()));
+        int machineIndex = 0;
+        for (Map.Entry<String, ItemBuffersSnapshot> buffer : buffers.entrySet()) {
+            String prefix = "items.buffer." + machineIndex++ + ".";
+            properties.setProperty(prefix + "machine", encodeId(buffer.getKey()));
+            encodeBufferContents(properties, prefix + "input.", buffer.getValue().input());
+            encodeBufferContents(properties, prefix + "output.", buffer.getValue().output());
+        }
+        properties.setProperty("items.linkCount", Integer.toString(links.size()));
+        for (int i = 0; i < links.size(); i++) {
+            ItemLogistics.LinkSnapshot link = links.get(i);
+            String prefix = "items.link." + i + ".";
+            properties.setProperty(prefix + "source", encodeId(link.sourceId()));
+            properties.setProperty(prefix + "destination", encodeId(link.destinationId()));
+            properties.setProperty(prefix + "item", encodeId(link.itemId()));
+            properties.setProperty(prefix + "rate", Integer.toString(link.rate()));
+        }
+    }
+
+    private static void encodeBufferContents(Properties properties, String prefix, Map<String, Integer> contents) {
+        properties.setProperty(prefix + "count", Integer.toString(contents.size()));
+        int index = 0;
+        for (Map.Entry<String, Integer> item : contents.entrySet()) {
+            String itemPrefix = prefix + "item." + index++ + ".";
+            properties.setProperty(itemPrefix + "id", encodeId(item.getKey()));
+            properties.setProperty(itemPrefix + "amount", Integer.toString(item.getValue()));
+        }
+    }
+
+    private static Map<String, ItemBuffersSnapshot> decodeItemBuffers(Properties properties,
+                                                                       Map<String, Integer> quantities)
+            throws IOException {
+        int machineCount = optionalInt(properties, "items.bufferMachineCount");
+        if (machineCount < 0 || machineCount > 100_000) throw new IOException("Invalid item buffer count");
+        Map<String, ItemBuffersSnapshot> buffers = new LinkedHashMap<>();
+        for (int i = 0; i < machineCount; i++) {
+            String prefix = "items.buffer." + i + ".";
+            String machineId = decodeId(required(properties, prefix + "machine"));
+            Machine definition = MachineRegistry.definitionForInstanceId(machineId);
+            if (!isSavedMachineInstance(machineId, definition, quantities)) {
+                throw new IOException("Item buffer belongs to an unavailable machine: " + machineId);
+            }
+            int capacity = definition.factoryBufferCapacity();
+            Map<String, Integer> input = decodeBufferContents(properties, prefix + "input.", machineId, capacity);
+            Map<String, Integer> output = decodeBufferContents(properties, prefix + "output.", machineId, capacity);
+            if (buffers.putIfAbsent(machineId, new ItemBuffersSnapshot(input, output)) != null) {
+                throw new IOException("Invalid or duplicate item buffer: " + machineId);
+            }
+        }
+        return Map.copyOf(buffers);
+    }
+
+    private static Map<String, Integer> decodeBufferContents(Properties properties, String prefix, String machineId,
+                                                              int capacity)
+            throws IOException {
+        int itemCount = parseInt(properties, prefix + "count");
+        if (itemCount < 0 || itemCount > 100_000) throw new IOException("Invalid item count for " + machineId);
+        Map<String, Integer> contents = new LinkedHashMap<>();
+        int total = 0;
+        for (int j = 0; j < itemCount; j++) {
+            String itemPrefix = prefix + "item." + j + ".";
+            String itemId = decodeId(required(properties, itemPrefix + "id"));
+            int amount = parseInt(properties, itemPrefix + "amount");
+            if (ItemRegistry.get(itemId) == null || amount < 1 || contents.putIfAbsent(itemId, amount) != null) {
+                throw new IOException("Invalid or duplicate buffered item: " + itemId);
+            }
+            try { total = Math.addExact(total, amount); }
+            catch (ArithmeticException exception) { throw new IOException("Saved item buffer overflow", exception); }
+        }
+        if (total > capacity) throw new IOException("Saved items exceed machine buffer capacity for " + machineId);
+        return Map.copyOf(contents);
+    }
+
+    private static List<ItemLogistics.LinkSnapshot> decodeItemLinks(Properties properties,
+                                                                      Map<String, Integer> quantities)
+            throws IOException {
+        int count = optionalInt(properties, "items.linkCount");
+        if (count < 0 || count > 1_000_000) throw new IOException("Invalid item transport link count");
+        List<ItemLogistics.LinkSnapshot> links = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < count; i++) {
+            String prefix = "items.link." + i + ".";
+            String source = decodeId(required(properties, prefix + "source"));
+            String destination = decodeId(required(properties, prefix + "destination"));
+            String itemId = decodeId(required(properties, prefix + "item"));
+            int rate = parseInt(properties, prefix + "rate");
+            if (source.equals(destination) || source.equals(ItemLogistics.INVENTORY)
+                    && destination.equals(ItemLogistics.INVENTORY)
+                    || !validSavedEndpoint(source, quantities) || !validSavedEndpoint(destination, quantities)
+                    || ItemRegistry.get(itemId) == null || rate < 1 || rate > ItemLogistics.MAX_RATE_PER_TICK
+                    || !seen.add(source + "\u0000" + destination + "\u0000" + itemId)) {
+                throw new IOException("Invalid item transport link");
+            }
+            links.add(new ItemLogistics.LinkSnapshot(source, destination, itemId, rate, ""));
+        }
+        return List.copyOf(links);
+    }
+
+    private static boolean validSavedEndpoint(String id, Map<String, Integer> quantities) {
+        if (ItemLogistics.INVENTORY.equals(id)) return true;
+        Machine definition = MachineRegistry.definitionForInstanceId(id);
+        return definition != null && definition.getRole() == MachineRole.PRODUCTION
+                && isSavedMachineInstance(id, definition, quantities);
+    }
+
     private void restore(GameSnapshot snapshot) {
         QuestService.getInstance().beginRestore();
         try {
         AutoCraftingService.getInstance().restore(snapshot.patterns(), snapshot.requests());
+        AutoFarming.restore(snapshot.autoFarmJobs());
+        ItemLogistics.clear();
         for (Machine machine : Machines.machines) machine.setCount(0);
         for (Item item : List.copyOf(Items.Items_List)) {
             item.restoreQuantity(snapshot.quantities().getOrDefault(item.name, defaultItemQuantity(item)));
         }
         MachineGroups.restore(snapshot.machineGroups());
         Energy.setCapacity(snapshot.energyBaseCapacity());
-        Energy.setStored(snapshot.energyStored());
+        Energy.restoreStored(snapshot.energyStored());
         Energy.restoreGeneratorTicks(snapshot.generatorTicks());
         InventoryPins.restore(snapshot.pinnedItemIds());
         for (Machine machine : MachineRegistry.allInstances()) {
             Machine definition = machine.getDefinition();
             MachineSettingsSnapshot settings = snapshot.machineSettings().get(machine.id());
             machine.setCustomName(settings == null ? "" : settings.customName());
+            machine.setFluidLogisticsEnabled(settings != null && settings.fluidLogisticsEnabled());
+            machine.setItemLogisticsEnabled(settings != null && settings.itemLogisticsEnabled());
+            machine.restoreSteamSource(settings == null ? "" : settings.steamSource());
+            machine.setAmperageMultiplier(settings == null ? 1 : settings.amperageMultiplier());
+            machine.restoreDevelopmentTier(settings == null ? 1 : settings.developmentTier());
             if (settings != null) {
                 machine.setVoltageTier(Energy.VF.values()[settings.voltageTier()]);
                 machine.setMaximumOperatingTier(Energy.VF.values()[settings.maximumOperatingTier()]);
@@ -1378,6 +1885,9 @@ public final class SaveService extends Service {
                     machine.setEnergyHatchTier(Energy.VF.values()[settings.energyHatchTier()]);
                 }
                 machine.setOverclockingEnabled(settings.overclockingEnabled());
+                if (settings.productionPaused()) machine.setProductionPaused(true);
+                machine.restoreRepeatRecipe(settings.repeatRecipe());
+                if (definition == Machines.NANOCHIP_ASSEMBLY_COMPLEX) machine.nanochip().restore(settings.nanochip());
                 machine.setMaxParallel(settings.maxParallel());
             }
             if (machine.hasHeatingCoils()) {
@@ -1389,6 +1899,9 @@ public final class SaveService extends Service {
             }
             machine.getFluidTank().restore(snapshot.fluidTanks().getOrDefault(machine.id(),
                     snapshot.fluidTanks().getOrDefault(definition.name, Map.of())));
+            ItemBuffersSnapshot itemBuffers = snapshot.itemBuffers().get(machine.id());
+            machine.getItemInputBuffer().restore(itemBuffers == null ? Map.of() : itemBuffers.input());
+            machine.getItemOutputBuffer().restore(itemBuffers == null ? Map.of() : itemBuffers.output());
             List<ModuleSnapshot> moduleSnapshots = snapshot.modules().getOrDefault(machine.id(),
                     snapshot.modules().get(definition.name));
             if (moduleSnapshots != null) {
@@ -1411,8 +1924,10 @@ public final class SaveService extends Service {
                 machine.validateAssembly();
             }
         }
+        ItemLogistics.restore(snapshot.itemLinks());
         TutorialService.getInstance().restoreSequence(snapshot.tutorialStep(), snapshot.tutorialComplete());
         QuestService.getInstance().restore(snapshot.quests());
+        developerContentRevision = snapshot.developerContentRevision();
         } finally {
             QuestService.getInstance().endRestore();
         }
@@ -1442,7 +1957,7 @@ public final class SaveService extends Service {
     private LoadedSnapshot loadBestSnapshot(String slotId) throws IOException {
         GenerationScan scan = scanGenerations(slotId);
         if (!scan.valid().isEmpty()) {
-            CommittedSave selected = scan.valid().getFirst();
+            CommittedSave selected = scan.valid().get(0);
             Properties properties = selected.properties();
             return new LoadedSnapshot(decode(properties, slotId),
                     scan.latestGeneration() > selected.generation(),
@@ -1754,7 +2269,7 @@ public final class SaveService extends Service {
     }
 
     private void requireNoActiveProcesses() throws IOException {
-        if (!ProcessManager.getInstance().getActive().isEmpty()) {
+        if (PassiveProcessing.hasManualProcesses()) {
             throw new IOException("Save requires all active processes to finish; no game state was changed");
         }
     }
@@ -1818,8 +2333,18 @@ public final class SaveService extends Service {
         return base.resolve("saves");
     }
 
-    public record LoadResult(String slotId, boolean recoveredFromBackup) { }
-    public record StartupResult(String slotId, boolean freshGame, boolean recoveredFromBackup, String warning) { }
+    public record LoadResult(String slotId, boolean recoveredFromBackup, OfflineProgress.Result offline) {
+        public LoadResult(String slotId, boolean recoveredFromBackup) {
+            this(slotId, recoveredFromBackup, OfflineProgress.NONE);
+        }
+    }
+
+    public record StartupResult(String slotId, boolean freshGame, boolean recoveredFromBackup, String warning,
+                                OfflineProgress.Result offline) {
+        public StartupResult(String slotId, boolean freshGame, boolean recoveredFromBackup, String warning) {
+            this(slotId, freshGame, recoveredFromBackup, warning, OfflineProgress.NONE);
+        }
+    }
     public enum SaveStage {
         SNAPSHOT,
         SERIALIZATION,
@@ -1847,22 +2372,30 @@ public final class SaveService extends Service {
     private record CommittedSave(long generation, Properties properties) { }
     private record GenerationScan(List<CommittedSave> valid, List<String> errors, long latestGeneration) { }
     private record StructureSnapshot(int tier, String casingName, int casingCount, Map<String, Integer> parts) { }
+    private record ItemBuffersSnapshot(Map<String, Integer> input, Map<String, Integer> output) { }
     private record MachineSettingsSnapshot(int voltageTier, int maximumOperatingTier, int energyHatchTier,
-                                           boolean overclockingEnabled, int maxParallel, String customName) { }
+                                           boolean overclockingEnabled, int maxParallel, String customName,
+                                           boolean productionPaused, String repeatRecipe,
+                                           boolean fluidLogisticsEnabled, boolean itemLogisticsEnabled,
+                                           int amperageMultiplier, int developmentTier,
+                                           String nanochip, String steamSource) { }
     private record ModifierSnapshot(String type, double multiplier, long constant) { }
     private record ModuleSnapshot(String name, List<ModifierSnapshot> modifiers) { }
     private record GameSnapshot(String name, Instant savedAt, long sequence, long energyBaseCapacity,
-                                long energyCapacity, long energyStored,
+                                long energyCapacity, BigInteger energyStored,
                                 long energyProduction, Map<String, Integer> quantities,
                                 Map<String, Integer> toolTiers,
                                 Map<String, StructureSnapshot> structures, Map<String, Integer> heatingCoils,
                                 Map<String, List<ModuleSnapshot>> modules,
                                 Map<String, MachineSettingsSnapshot> machineSettings,
                                 Map<String, Map<String, Long>> fluidTanks,
+                                Map<String, ItemBuffersSnapshot> itemBuffers,
+                                List<ItemLogistics.LinkSnapshot> itemLinks,
                                 List<AutoCraftingService.PatternSnapshot> patterns,
                                 List<AutoCraftingService.RequestSnapshot> requests,
                                 Map<String, Integer> generatorTicks, List<String> pinnedItemIds,
                                 int tutorialStep, boolean tutorialComplete,
                                 QuestService.ProgressSnapshot quests,
-                                Map<String, List<String>> machineGroups) { }
+                                Map<String, List<String>> machineGroups, Map<Item, Integer> autoFarmJobs,
+                                int developerContentRevision) { }
 }

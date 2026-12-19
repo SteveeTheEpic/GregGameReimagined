@@ -6,6 +6,7 @@ import de.stevee.greggame.presentation.terminal.window.Section;
 import de.stevee.greggame.presentation.terminal.ui.UI;
 import de.stevee.greggame.infrastructure.network.MultiplayerService;
 import de.stevee.greggame.presentation.terminal.panel.TextInputWindow;
+import de.stevee.greggame.presentation.terminal.render.DesktopAppearance;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -19,8 +20,12 @@ public class Controller {
     private final Map<Character, Runnable> keyCharMap = new HashMap<>();
 
     public Controller() throws IOException {
+        this(new DesktopAppearance());
+    }
+
+    public Controller(DesktopAppearance appearance) throws IOException {
         end = false;
-        this.ui = new UI(this);
+        this.ui = new UI(this, appearance);
         DebugKeybinds.register(this);
 
         bindKey(KeyType.Escape, () -> {

@@ -42,6 +42,7 @@ class RecipeVisibilityTest {
                     "Stored EU alone must not unlock powered recipes");
             assertTrue(RecipeVisibility.isVisible(freeRecipe, true),
                     "Zero-energy recipes remain visible without power infrastructure");
+            assertBatchPolicyMatchesCraftMenu();
 
             Machines.GENERATORS.get(Progression.Tier.LV).setCount(1);
             Machines.ENERGY_STORAGE.get(Progression.Tier.LV).setCount(1);
@@ -50,6 +51,7 @@ class RecipeVisibilityTest {
             Energy.setStored(0);
             assertTrue(RecipeVisibility.isVisible(poweredRecipe, true),
                     "An empty buffer does not erase unlocked energy capability");
+            assertBatchPolicyMatchesCraftMenu();
             assertEquals(1, RecipeRegistry.all().stream()
                     .filter(recipe -> recipe == poweredRecipe).count(),
                     "Visibility refreshes must not duplicate definitions");
@@ -60,6 +62,14 @@ class RecipeVisibilityTest {
             Energy.setCapacity(originalCapacity);
             Energy.setStored(originalStored);
             Energy.restoreGeneratorTicks(originalGeneratorTicks);
+        }
+    }
+
+    private static void assertBatchPolicyMatchesCraftMenu() {
+        boolean hasGenerator = Machines.machines.stream().anyMatch(machine -> machine.isGenerator() && machine.getCount() > 0);
+        var batch = RecipeVisibility.craftMenuAt(Progression.networkVoltage(), hasGenerator);
+        for (Recipe recipe : RecipeRegistry.all()) {
+            assertEquals(RecipeVisibility.isCraftMenuVisible(recipe, false), batch.test(recipe), recipe.id());
         }
     }
 }

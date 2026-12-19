@@ -69,6 +69,7 @@ public class Items {
     public static final Item CopperConcentrate = new Item("Copper Concentrate");
     public static final Item CopperChloride = new Item("Copper Chloride");
     public static final Item Alumina = new Item("Alumina");
+    public static final Item SodaAsh = new Item("Soda Ash");
     public static final Item LimeSludge = new Item("Lime Sludge");
     public static final Item MetallurgicalSilicon = new Item("Metallurgical Silicon");
     public static final Item PurifiedSilicon = new Item("Purified Silicon");
@@ -86,6 +87,8 @@ public class Items {
     public static final Item IntegratedCircuit = new Item("Integrated Circuit");
     public static final Item PrintedCircuitBoard = new Item("Printed Circuit Board");
     public static final Item BatteryCell = new Item("Battery Cell");
+    public static final Item PolyethyleneSheet = new Item("Polyethylene Sheet");
+    public static final Item VACUUM_HOT_TITANIUM = new Item("Hot Titanium Billet");
     public static final Item PlatinumBearingOre = new Item("Platinum-bearing Ore", true,
             Progression.Tier.IV.ordinal());
     public static final Item CrushedPlatinumBearingOre = new Item("Crushed Platinum-bearing Ore");
@@ -135,39 +138,61 @@ public class Items {
     public static final Item REFINED_GENERATOR_FUEL = RefinedGeneratorFuel;
     public static final Item WOODEN_OMNITOOL = OMNITOOL_LV;
 
-    public static final Item ULV_CASING = new Item("Steel Casing");
-    public static final Item WROUGHT_IRON_CASING = new Item("Wrought Iron Casing");
+    public static final Item ULV_CASING = new Item("Wrought Iron Casing");
     public static final Item ULV_CIRCUIT = new Item("Primitive Circuit");
-    public static final Item LV_CASING = new Item("Aluminium Casing");
+    public static final Item LV_CASING = new Item("Steel Casing");
     public static final Item LV_CIRCUIT = new Item("Basic Circuit");
-    public static final Item MV_CASING = new Item("Stainless Steel Casing");
+    public static final Item MV_CASING = new Item("Aluminium Casing");
     public static final Item MV_CIRCUIT = new Item("Good Circuit");
-    public static final Item HV_CASING = new Item("Titanium Casing");
+    public static final Item HV_CASING = new Item("Stainless Steel Casing");
     public static final Item HV_CIRCUIT = new Item("Advanced Circuit");
-    public static final Item EV_CASING = new Item("Tungstensteel Casing");
+    public static final Item EV_CASING = new Item("Titanium Casing");
     public static final Item EV_CIRCUIT = new Item("Elite Circuit");
-    public static final Item IV_CASING = new Item("HSS-G Casing");
+    public static final Item IV_CASING = new Item("Tungstensteel Casing");
     public static final Item IV_CIRCUIT = new Item("Master Circuit");
-    public static final Item LUV_CASING = new Item("Osmiridium Casing");
+    public static final Item LUV_CASING = new Item("Rhodium-Plated Palladium Casing");
     public static final Item LUV_CIRCUIT = new Item("Ultimate Circuit");
-    public static final Item ZPM_CASING = new Item("Naquadah Alloy Casing");
+    public static final Item ZPM_CASING = new Item("Iridium Casing");
     public static final Item ZPM_CIRCUIT = new Item("Superconductor Circuit");
-    public static final Item UV_CASING = new Item("Neutronium Casing");
+    public static final Item UV_CASING = new Item("Osmium Casing");
     public static final Item UV_CIRCUIT = new Item("Infinite Circuit");
-    public static final Item UHV_CASING = new Item("Cosmic Neutronium Casing");
+    public static final Item UHV_CASING = new Item("Neutronium Casing");
     public static final Item UHV_CIRCUIT = new Item("Bio Circuit");
     public static final Item UEV_CASING = new Item("Infinity Casing");
     public static final Item UEV_CIRCUIT = new Item("Exotic Circuit");
-    public static final Item UIV_CASING = new Item("Hypogen Casing");
+    public static final Item UIV_CASING = new Item("Transcendent Metal Casing");
     public static final Item UIV_CIRCUIT = new Item("Cosmic Circuit");
     public static final Item UMV_CASING = new Item("SpaceTime Casing");
     public static final Item UMV_CIRCUIT = new Item("Transcendent Circuit");
-    public static final Item UXV_CASING = new Item("Transcendent Metal Casing");
+    public static final Item UXV_CASING = new Item("Magnetohydrodynamically Constrained Star Matter Casing");
     public static final Item UXV_CIRCUIT = new Item("UXV Circuit");
-    public static final Item OPV_CASING = new Item("Eternity Alloy Casing");
+    public static final Item OPV_CASING = new Item("Reinforced Transcendent Metal Casing");
+    public static final Item ETERNITY_ALLOY_CASING = new Item("Eternity Alloy Casing");
     public static final Item OPV_CIRCUIT = new Item("OpV Circuit");
     public static final Item MAX_CASING = new Item("Maximum Alloy Casing");
     public static final Item MAX_CIRCUIT = new Item("Maximum Circuit");
+
+    public static final Item WROUGHT_IRON_CASING = ULV_CASING;
+
+    // Retain these item IDs so older saves keep their inventory.
+    public static final Item LEGACY_COSMIC_NEUTRONIUM_CASING = new Item("Cosmic Neutronium Casing");
+    public static final Item LEGACY_HSS_G_CASING = new Item("HSS-G Casing");
+    public static final Item LEGACY_HYPOGEN_CASING = new Item("Hypogen Casing");
+    public static final Item LEGACY_NAQUADAH_ALLOY_CASING = new Item("Naquadah Alloy Casing");
+    public static final Item LEGACY_OSMIRIDIUM_CASING = new Item("Osmiridium Casing");
+    public static final java.util.Set<Item> LEGACY_TIER_CASINGS = java.util.Set.of(
+            LEGACY_COSMIC_NEUTRONIUM_CASING, LEGACY_HSS_G_CASING, LEGACY_HYPOGEN_CASING,
+            LEGACY_NAQUADAH_ALLOY_CASING, LEGACY_OSMIRIDIUM_CASING);
+
+    public static final Item RHODIUM_PLATED_PALLADIUM_DUST = new Item("Rhodium-Plated Palladium Dust");
+    public static final Item RHODIUM_PLATED_PALLADIUM_INGOT = new Item("Rhodium-Plated Palladium Ingot");
+    public static final Item RHODIUM_PLATED_PALLADIUM_PLATE = new Item("Rhodium-Plated Palladium Plate");
+    public static final Item MHD_STAR_MATTER_DUST = new Item("Magnetohydrodynamically Constrained Star Matter Dust");
+    public static final Item MHD_STAR_MATTER_INGOT = new Item("Magnetohydrodynamically Constrained Star Matter Ingot");
+    public static final Item MHD_STAR_MATTER_PLATE = new Item("Magnetohydrodynamically Constrained Star Matter Plate");
+    public static final Item MAGMATTER_DUST = new Item("MagMatter Dust");
+    public static final Item MAGMATTER_INGOT = new Item("MagMatter Ingot");
+    public static final Item MAGMATTER_PLATE = new Item("MagMatter Plate");
 
     // Canonical material-form references; MaterialRegistry attaches each material definition.
     public static final Item IRON_ORE = new Item("Iron Ore", true, 0);
@@ -405,6 +430,7 @@ public class Items {
     public static final Item BRONZE_DUST = new Item("Bronze Dust");
     public static final Item BRONZE_INGOT = new Item("Bronze Ingot");
     public static final Item BRONZE_PLATE = new Item("Bronze Plate");
+    public static final Item STEAM_TURBINE_ROTOR = new Item("Balanced Steam Turbine Rotor");
     public static final Item BRONZE_ROD = new Item("Bronze Rod");
     public static final Item BRONZE_GEAR = new Item("Bronze Gear");
     public static final Item BRONZE_BOLT = new Item("Bronze Bolt");
@@ -602,6 +628,61 @@ public class Items {
     public static final Item MAXIMUM_ALLOY_FINE_WIRE = new Item("Maximum Alloy Fine Wire");
     public static final Item MAXIMUM_ALLOY_FOIL = new Item("Maximum Alloy Foil");
     public static final Item MAXIMUM_ALLOY_CABLE = new Item("Maximum Alloy Cable");
+    public static final Item PROSPECTING_NOTES = new Item("Prospecting Notes");
+    public static final Item INDUSTRIAL_SHIPMENT = new Item("Industrial Shipment");
+    public static final Item ORBITAL_SURVEY_DATA = new Item("Orbital Survey Data");
+
+    // Keep the old IDs for material stocks that players may already have saved.
+    public static final Item FOUNDRY_STOCK = new Item("Iron-Copper Nanite Swarm").setDisplayName("Iron-Copper Foundry Stock");
+    public static final Item IRON_COPPER_FABRICATOR_NANITES = new Item("Iron-Copper Fabricator Nanites");
+    public static final Item CARBON_NANITES = new Item("Carbon Nanites");
+    public static final Item NEUTRONIUM_NANITES = new Item("Neutronium Nanites");
+    public static final Item TRANSCENDENT_METAL_NANITES = new Item("Transcendent Metal Nanites");
+    public static final Item SILVER_NANITES = new Item("Silver Nanites");
+    public static final Item GOLD_NANITES = new Item("Gold Nanites");
+    public static final Item SPACETIME_NANITES = new Item("SpaceTime Nanites");
+    public static final Item ETERNITY_NANITES = new Item("Eternity Nanites");
+    public static final Item BLACK_HOLE_OPENER = new Item("Black Hole Opener");
+    public static final Item IRON_SINGULARITY = new Item("Iron Singularity");
+    public static final Item FOUNDRY_SINGULARITY = new Item("Foundry Singularity");
+    public static final Item GRAVITATIONAL_CORE = new Item("Gravitational Core");
+    public static final Item NANOCHIP_MESH_CASING = new Item("Nanochip Mesh Interface Casing");
+    public static final Item PLANCK_SCALE_CIRCUIT = MAX_CIRCUIT.setDisplayName("Planck-Scale Circuit");
+    public static final Item STARGATE_RING_SEGMENT = new Item("Stargate Ring Segment");
+    public static final Item STARGATE_CHEVRON_ARRAY = new Item("Stargate Chevron Array");
+    public static final Item STARGATE_HORIZON_LENS = new Item("Stargate Horizon Lens");
+    public static final Item STARGATE_WORMHOLE_CORE = new Item("Stargate Wormhole Core");
+    public static final Item STARGATE_ADDRESS_MATRIX = new Item("Stargate Address Matrix");
+    public static final Item STARGATE_LINK_CRYSTAL = new Item("Stargate Link Crystal");
+    public static final Item COMPRESSED_NEUTRONIUM_LATTICE = new Item("Compressed Neutronium Lattice");
+    public static final Item ETERNITY_PLATE_SINGULARITY = new Item("Eternity Plate Singularity");
+    public static final Item TITANIUM_PLATE_SINGULARITY = new Item("Titanium Plate Singularity");
+    public static final Item STEEL_PLATE_SINGULARITY = new Item("Steel Plate Singularity");
+    public static final Item NAQUADAH_ALLOY_PLATE_SINGULARITY = new Item("Naquadah Alloy Plate Singularity");
+    public static final Item MHD_STAR_MATTER_PLATE_SINGULARITY = new Item("Stellar Matter Plate Singularity");
+    public static final Item COPPER_INGOT_SINGULARITY = new Item("Copper Ingot Singularity");
+    public static final Item SPACETIME_PLATE_SINGULARITY = new Item("SpaceTime Plate Singularity").setDisplayName("Eternal Singularity");
+    public static final Item TRANSCENDENT_METAL_PLATE_SINGULARITY = new Item("Transcendent Metal Plate Singularity");
+    public static final Item INFINITY_PLATE_SINGULARITY = new Item("Infinity Plate Singularity");
+    public static final Item MAXIMUM_ALLOY_PLATE_SINGULARITY = new Item("Maximum Alloy Plate Singularity");
+    public static final Item HYPOGEN_PLATE_SINGULARITY = new Item("Hypogen Plate Singularity");
+    public static final Item NEUTRONIUM_LATTICE_SINGULARITY = new Item("Neutronium Lattice Singularity");
+    public static final Item SILICON_WAFER_SINGULARITY = new Item("Phase-Locked Silicon Nanites").setDisplayName("Silicon Wafer Singularity");
+    public static final Item COPPER_WIRE_SINGULARITY = new Item("Self-Winding Copper Nanites").setDisplayName("Copper Wire Singularity");
+    public static final Item MAGMATTER_PLATE_SINGULARITY = new Item("Magmatter Plate Singularity");
+    public static final Item SILICON_PHASE_CONTROL_NANITES = new Item("Silicon Phase-Control Nanites");
+    public static final Item COPPER_WINDING_NANITES = new Item("Copper Winding Nanites");
+    public static final Item MAGMATTER_FIELD_NANITES = new Item("Magmatter Field Nanites");
+    public static final Map<de.stevee.greggame.domain.machine.NanochipModule, Item> NANOCHIP_MODULES = createNanochipModules();
+
+    private static Map<de.stevee.greggame.domain.machine.NanochipModule, Item> createNanochipModules() {
+        var modules = new java.util.EnumMap<de.stevee.greggame.domain.machine.NanochipModule, Item>(
+                de.stevee.greggame.domain.machine.NanochipModule.class);
+        for (var module : de.stevee.greggame.domain.machine.NanochipModule.values()) {
+            modules.put(module, new Item(module.title()));
+        }
+        return java.util.Collections.unmodifiableMap(modules);
+    }
 
     /** Immutable ID-to-definition catalog, including material forms generated during class initialization. */
     public static final Map<String, Item> ALL = ItemRegistry.byId();

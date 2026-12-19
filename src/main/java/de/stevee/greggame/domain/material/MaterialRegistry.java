@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.material;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.infrastructure.content.Registry;
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.item.ItemRegistry;
@@ -20,7 +22,7 @@ public class MaterialRegistry implements Registry<Material> {
         if (materials.containsKey(m.id()))
             throw new IllegalArgumentException("Duplicate material: " + m.id());
         List<Map.Entry<Material.FLAGS, Item>> forms = new ArrayList<>();
-        for (Material.FLAGS flag : m.flags().stream().sorted().toList()) {
+        for (Material.FLAGS flag : m.flags().stream().sorted().collect(toReadOnlyList())) {
             String itemName = "%s %s".formatted(m.id(), flag.displayName());
             Item item = Items.find(itemName);
             if (item == null) throw new IllegalStateException("Missing canonical material item: " + itemName);

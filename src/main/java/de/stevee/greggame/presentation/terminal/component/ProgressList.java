@@ -6,10 +6,11 @@ import com.googlecode.lanterna.gui2.Interactable;
 import com.googlecode.lanterna.gui2.TextGUIGraphics;
 import com.googlecode.lanterna.input.KeyStroke;
 import com.googlecode.lanterna.input.MouseAction;
-import com.googlecode.lanterna.input.MouseActionType;
-import com.googlecode.lanterna.TerminalPosition;
 import de.stevee.greggame.domain.process.GameProcess;
+import de.stevee.greggame.domain.item.AutoFarming;
 import de.stevee.greggame.domain.process.ProcessState;
+import de.stevee.greggame.domain.process.ProcessGroup;
+import de.stevee.greggame.presentation.terminal.render.DesktopTheme;
 
 import java.util.List;
 import java.util.function.Consumer;
@@ -21,15 +22,12 @@ public class ProgressList extends AbstractListBox<ProgressList.ProcessRow, Progr
         setListItemRenderer(new ProcessRenderer());
     }
 
-    public void setProcesses(List<GameProcess> processes) {
-        setRows(processes.stream().map(ProcessRow::from).toList());
-    }
-
     public void setRows(List<ProcessRow> processes) {
         String selectedId = getSelectedIndex() >= 0 && getSelectedIndex() < getItemCount()
                 ? getItemAt(getSelectedIndex()).getId() : null;
         clearItems();
         processes.forEach(this::addItem);
+        if (getItemCount() > 1 && getItemAt(0).isHeading()) setSelectedIndex(1);
         if (selectedId != null) {
             for (int i = 0; i < getItemCount(); i++) {
                 if (getItemAt(i).getId().equals(selectedId)) {
@@ -45,19 +43,9 @@ public class ProgressList extends AbstractListBox<ProgressList.ProcessRow, Progr
         selectionListener = listener == null ? ignored -> { } : listener;
     }
 
-    public boolean containsGlobalPosition(TerminalPosition position) {
-        TerminalPosition origin = getGlobalPosition();
-        return origin != null && position.getColumn() >= origin.getColumn()
-                && position.getRow() >= origin.getRow()
-                && position.getColumn() < origin.getColumn() + getSize().getColumns()
-                && position.getRow() < origin.getRow() + getSize().getRows();
-    }
-
     public boolean selectByMouse(MouseAction action) {
-        if (!containsGlobalPosition(action.getPosition()) || getItemCount() == 0) return false;
-        int index = getIndexByMouseAction(new MouseAction(MouseActionType.CLICK_DOWN,
-                action.getButton(), action.getPosition()));
-        if (index < 0 || index >= getItemCount()) return false;
+        int index = MouseHitTest.rowAt(this, action.getPosition(), scrollOffset);
+        if (index < 0) return false;
         takeFocus();
         setSelectedIndex(index);
         notifySelection();
@@ -81,7 +69,8 @@ public class ProgressList extends AbstractListBox<ProgressList.ProcessRow, Progr
 
     private void notifySelection() {
         int selected = getSelectedIndex();
-        selectionListener.accept(selected >= 0 && selected < getItemCount() ? getItemAt(selected) : null);
+        ProcessRow row = selected >= 0 && selected < getItemCount() ? getItemAt(selected) : null;
+        selectionListener.accept(row == null || row.isHeading() ? null : row);
     }
 
     private static final class ProcessRenderer extends ListItemRenderer<ProcessRow, ProgressList> {
@@ -90,12 +79,18 @@ public class ProgressList extends AbstractListBox<ProgressList.ProcessRow, Progr
                              ProcessRow process, boolean selected, boolean focused) {
             int width = graphics.getSize().getColumns();
             if (width <= 0 || graphics.getSize().getRows() <= 0) return;
-            TextColor background = selected && focused
-                    ? TextColor.ANSI.BLUE : TextColor.ANSI.BLACK;
+            TextColor background = DesktopTheme.listBackground(list, selected && focused);
+            if (process.isHeading()) {
+                graphics.setBackgroundColor(background);
+                graphics.setForegroundColor(DesktopTheme.semantic(list, TextColor.ANSI.CYAN_BRIGHT));
+                graphics.fill(' ');
+                graphics.putString(0, 0, "── " + process.recipeName());
+                return;
+            }
             TextColor foreground = selected && focused
                     ? TextColor.ANSI.WHITE_BRIGHT : stateColor(process.state());
             graphics.setBackgroundColor(background);
-            graphics.setForegroundColor(foreground);
+            graphics.setForegroundColor(DesktopTheme.semantic(list, foreground));
             graphics.fill(' ');
 
             String text = "%s | %s | %s %d%% | %d ticks (%.1f s) left%s".formatted(
@@ -117,11 +112,24 @@ public class ProgressList extends AbstractListBox<ProgressList.ProcessRow, Progr
         }
     }
 
-    public record ProcessRow(GameProcess localProcess, String id, String machineName,
+    public record ProcessRow(GameProcess localProcess, AutoFarming.Job farmingJob, String id, String machineName,
                              String recipeName, ProcessState state, int progressPercent,
                              long elapsedTicks, long durationTicks, long parallel, String diagnostic) {
+        public static ProcessRow heading(ProcessGroup group, int count) {
+            return new ProcessRow(null, null, "group:" + group.kind() + ":" + group.title(), "",
+                    "%s (%d)".formatted(group.title(), count), null, 0, 0, 0, 0, "");
+        }
+
+        public boolean isHeading() { return state == null; }
+
+        public ProcessGroup group() {
+            if (farmingJob != null) return ProcessGroup.FARMING;
+            String machineId = localProcess == null ? machineName : localProcess.getMachine().id();
+            return ProcessGroup.forMachine(machineId, recipeName);
+        }
+
         public static ProcessRow from(GameProcess process) {
-            return new ProcessRow(process, process.getId(), process.getMachine().getName(),
+            return new ProcessRow(process, null, process.getId(), process.getMachine().getName(),
                     process.getRecipeName(), process.getState(), process.getProgressPercent(),
                     process.getElapsedTicks(), process.getDurationTicks(), process.getParallel(),
                     process.getDiagnostic());
@@ -131,8 +139,14 @@ public class ProgressList extends AbstractListBox<ProgressList.ProcessRow, Progr
                                         ProcessState state, long elapsedTicks, long durationTicks,
                                         long parallel, String diagnostic) {
             int progressPercent = (int) (100d * elapsedTicks / durationTicks);
-            return new ProcessRow(null, id, machineName, recipeName, state, progressPercent,
+            return new ProcessRow(null, null, id, machineName, recipeName, state, progressPercent,
                     elapsedTicks, durationTicks, parallel, diagnostic);
+        }
+
+        public static ProcessRow farming(AutoFarming.Job job) {
+            return new ProcessRow(null, job, "farming:" + job.item().id(), "Auto farming",
+                    job.item().displayName(), job.state(), job.progressPercent(),
+                    job.elapsedTicks(), GameProcess.TICKS_PER_SECOND, 1, job.detail());
         }
 
         public String getId() { return id; }

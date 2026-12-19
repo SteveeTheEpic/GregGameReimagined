@@ -1,5 +1,8 @@
 package de.stevee.greggame.presentation.terminal.panel;
 
+import de.stevee.greggame.application.service.PlayerActions;
+import de.stevee.greggame.domain.crafting.autocrafting.AutomationVisibility;
+
 import com.googlecode.lanterna.TerminalSize;
 import com.googlecode.lanterna.gui2.*;
 import de.stevee.greggame.domain.crafting.autocrafting.CraftingPattern;
@@ -42,8 +45,8 @@ public class InventoryPanel extends SearchPanel<String> {
 
         getRoot().addComponent(new Label("Tab: search / inventory / pins | P: pin or unpin | Enter: inspect"),
                 BorderLayout.Location.BOTTOM);
-        pinnedResults.addListener(_ -> updateSelectionDetails());
-        getResults().addListener(_ -> updateSelectionDetails());
+        pinnedResults.addListener(index -> updateSelectionDetails());
+        getResults().addListener(index -> updateSelectionDetails());
         refresh();
     }
 
@@ -53,6 +56,7 @@ public class InventoryPanel extends SearchPanel<String> {
 
         displayedItems.clear();
         List<Item> items = Items.Items_List.stream()
+                .filter(AutomationVisibility::showsItem)
                 .filter(Item::updateAndShouldShow)
                 .sorted(Comparator.comparingInt(Item::getQuantity).reversed()
                         .thenComparing(item -> item.name, String.CASE_INSENSITIVE_ORDER))
@@ -71,7 +75,7 @@ public class InventoryPanel extends SearchPanel<String> {
         displayedPins.clear();
         for (String itemId : InventoryPins.snapshot()) {
             Item item = Items.find(itemId);
-            if (item != null) displayedPins.add(item);
+            if (item != null && AutomationVisibility.showsItem(item)) displayedPins.add(item);
         }
         pinnedResults.clearItems();
         for (Item item : displayedPins) {
@@ -147,7 +151,7 @@ public class InventoryPanel extends SearchPanel<String> {
     public boolean toggleSelectedPin() {
         Item item = getSelectedItem();
         if (item == null) return false;
-        boolean pinned = InventoryPins.toggle(item);
+        boolean pinned = PlayerActions.togglePin(item);
         refresh();
         return pinned;
     }

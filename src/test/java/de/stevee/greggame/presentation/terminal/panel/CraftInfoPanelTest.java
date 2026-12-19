@@ -130,15 +130,14 @@ class CraftInfoPanelTest {
     }
 
     @Test
-    void boilerPreEnergyUsesTheRegisteredReachableMotorUnderItsCanonicalName() {
+    void boilerUsesBronzeBeforeElectricMotorsAndTheMotorKeepsItsCanonicalName() {
         ContentBootstrap.initialize();
         Recipe boiler = de.stevee.greggame.domain.crafting.RecipeRegistry.get("Boiler");
         Recipe motor = de.stevee.greggame.domain.crafting.RecipeRegistry.get("Primitive Motor");
         assertNotNull(boiler);
         assertNotNull(motor);
-        assertSame(Items.Motor, boiler.itemInputs().keySet().stream()
-                .filter(Items.Motor::equals).findFirst().orElse(null));
-        assertEquals(1, boiler.itemInputs().get(Items.Motor));
+        assertEquals(3, boiler.itemInputs().get(Items.BRONZE_PLATE));
+        assertFalse(boiler.itemInputs().containsKey(Items.Motor));
         assertEquals("Electric Motor", Items.Motor.id());
         assertEquals("Electric Motor", Items.Motor.displayName());
         assertSame(Items.Motor, de.stevee.greggame.domain.item.ItemRegistry.get("Electric Motor"));
@@ -211,7 +210,7 @@ class CraftInfoPanelTest {
         Item input = new Item("Unit multiplier input " + UUID.randomUUID());
         Item output = new Item("Unit multiplier output " + UUID.randomUUID());
         Recipe recipe = new Recipe("Unit multiplier recipe " + UUID.randomUUID())
-                .addItem(input, 2).addOutput(output, 2);
+                .addItem(input.getAmount(2)).addOutput(output.getAmount(2));
         CraftInfoPanel panel = new CraftInfoPanel();
 
         panel.setInformation(recipe);
@@ -231,12 +230,13 @@ class CraftInfoPanelTest {
         int originalCount = Machines.TEST_MACHINE.getCount();
         List<String> originalNames = Machines.TEST_MACHINE.getOwnedInstances().stream()
                 .map(Machine::getCustomName).toList();
+        String recipeId = "Named machine recipe " + UUID.randomUUID();
         try {
             Machines.TEST_MACHINE.setCount(1);
             Machine machine = Machines.TEST_MACHINE.getOwnedInstances().getFirst();
             machine.setCustomName("Steel Line Press");
-            Recipe recipe = new Recipe("Named machine recipe " + UUID.randomUUID())
-                    .addItem(Items.Wood, 1).addOutput(Items.Planks, 1)
+            Recipe recipe = new Recipe(recipeId)
+                    .addItem(Items.Wood.getAmount(1)).addOutput(Items.Planks.getAmount(1))
                     .requireMachine(Machines.TEST_MACHINE);
             recipe.setSelectedMachine(machine);
 
@@ -246,6 +246,7 @@ class CraftInfoPanelTest {
             List<String> visible = panel.getVisibleLines(100, 40);
             assertTrue(String.join("\n", visible).contains("Steel Line Press"), visible.toString());
         } finally {
+            RecipeRegistry.unregister(recipeId);
             Machines.TEST_MACHINE.setCount(0);
             Machines.TEST_MACHINE.setCount(originalCount);
             for (int index = 0; index < Math.min(originalNames.size(),
@@ -265,7 +266,7 @@ class CraftInfoPanelTest {
             Item input = new Item("Scroll Input " + i);
             input.addQuantity(1);
             Item output = new Item("Scroll Output " + i);
-            recipe.addItem(input, 1).addOutput(output, 1);
+            recipe.addItem(input.getAmount(1)).addOutput(output.getAmount(1));
             inputs.add(input);
             outputs.add(output);
         }
@@ -284,12 +285,48 @@ class CraftInfoPanelTest {
         inputs.forEach(item -> assertTrue(rendered.contains(item.name), item.name));
         outputs.forEach(item -> assertTrue(rendered.contains(item.name), item.name));
 
-        Recipe next = new Recipe("Next scroll test").addItem(
-                new Item("Next input"), 1).addOutput(new Item("Next output"), 1);
+        Recipe next = new Recipe("Next scroll test").addItem(new Item("Next input").getAmount(1)).addOutput(new Item("Next output").getAmount(1));
         panel.setInformation(next);
         List<String> resetView = panel.getVisibleLines(80, 4);
         assertEquals("Next scroll test", resetView.getFirst());
         assertTrue(String.join("\n", resetView).contains("Next scroll"));
+    }
+
+    @Test
+    void automaticMultiplierTracksCapacityAndUsesTheLiveMaximumWhenActivated() {
+        ContentBootstrap.initialize();
+        Item input = new Item("Auto batch input " + UUID.randomUUID());
+        Item output = new Item("Auto batch output " + UUID.randomUUID()).setCapacity(12);
+        Machine machine = new Machine("Auto batch press " + UUID.randomUUID()).setMaxParallel(10).setCount(1);
+        Recipe recipe = new Recipe("Auto batch " + UUID.randomUUID())
+                .requireMachine(machine).addItem(input.getAmount(1)).addOutput(output.getAmount(2))
+                .setMaximumParallel(8).setCraftDurationTicks(4);
+        CraftPanel panel = new CraftPanel(new CraftInfoPanel());
+        try {
+            panel.getSearchBox().setText(recipe.id());
+            assertSame(recipe, panel.getSelectedRecipe());
+            assertEquals("0", panel.getMultiplierInput().getText());
+            input.restoreQuantity(9);
+            panel.refreshAvailabilityNow();
+            assertEquals("6", panel.getMultiplierInput().getText());
+            panel.getMultiplierInput().setText("2");
+            panel.refreshAvailabilityNow();
+            assertEquals(2, panel.effectiveMultiplier());
+            panel.getCraftButton().getItemAt(1).run();
+            assertEquals("6", panel.getMultiplierInput().getText());
+            input.restoreQuantity(3);
+            panel.craftSelected();
+            var process = ProcessManager.getInstance().getActive().stream()
+                    .filter(job -> job.getRecipeName().equals(recipe.id())).findFirst().orElseThrow();
+            assertEquals(3, process.getParallel());
+            assertEquals("0", panel.getMultiplierInput().getText());
+        } finally {
+            ProcessManager.getInstance().getActive().stream().filter(job -> job.getRecipeName().equals(recipe.id()))
+                    .forEach(ProcessManager.getInstance()::cancel);
+            RecipeRegistry.unregister(recipe.id());
+            machine.setCount(0);
+            input.restoreQuantity(0);
+        }
     }
 
     @Test
@@ -298,7 +335,7 @@ class CraftInfoPanelTest {
         Item output = new Item("Multiplier preview output " + UUID.randomUUID());
         input.addQuantity(1_024);
         Recipe recipe = new Recipe("Multiplier preview " + UUID.randomUUID())
-                .addItem(input, 1).addOutput(output, 2)
+                .addItem(input.getAmount(1)).addOutput(output.getAmount(2))
                 .setMaximumParallel(1_024).setCraftDurationTicks(50);
         CraftInfoPanel information = new CraftInfoPanel();
         ModifierState modifiers = new ModifierState();

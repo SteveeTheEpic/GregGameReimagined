@@ -16,6 +16,7 @@ import de.stevee.greggame.domain.process.ProcessState;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -30,16 +31,16 @@ class FluidRecipeTest {
 
     @Test
     void itemAndFluidStacksMergeAndSplitWithoutMutatingDefinitions() {
-        ItemStack items = new ItemStack(Items.Wood, 7);
-        ItemStack mergedItems = items.merge(new ItemStack(Items.Wood, 3));
+        ItemStack items = Items.Wood.getAmount(7);
+        ItemStack mergedItems = items.merge(Items.Wood.getAmount(3));
         ItemStack.Split itemSplit = mergedItems.split(4);
         assertEquals(10, mergedItems.quantity());
         assertEquals(6, itemSplit.remaining().quantity());
         assertEquals(4, itemSplit.extracted().quantity());
         assertThrows(IllegalArgumentException.class,
-                () -> items.merge(new ItemStack(Items.Planks, 1)));
+                () -> items.merge(Items.Planks.getAmount(1)));
         assertThrows(ArithmeticException.class,
-                () -> new ItemStack(Items.Wood, Integer.MAX_VALUE).merge(new ItemStack(Items.Wood, 1)));
+                () -> Items.Wood.getAmount(Integer.MAX_VALUE).merge(Items.Wood.getAmount(1)));
 
         FluidStack fluid = new FluidStack(Fluids.WATER, 750);
         FluidStack mergedFluid = fluid.merge(new FluidStack(Fluids.WATER, 250));
@@ -97,6 +98,47 @@ class FluidRecipeTest {
     }
 
     @Test
+    void automaticRoutingUsesTheMachineThatHasRecipeFluids() {
+        ContentBootstrap.initialize();
+        Machine definition = new Machine("Routing tank " + UUID.randomUUID()).setFluidCapacity(4000).setCount(2);
+        var empty = definition.getOwnedInstances().getFirst();
+        var filled = definition.getOwnedInstances().getLast();
+        int wood = Items.Wood.getQuantity();
+        Recipe recipe = Recipe.builder("Tank routing " + UUID.randomUUID()).machine(definition)
+                .input(Items.Wood.getAmount(1)).fluidInput(Fluids.WATER, 1000).output(Items.Planks.getAmount(1))
+                .energy(0).duration(2).build();
+        try {
+            Items.Wood.restoreQuantity(1);
+            recipe.setSelectedMachine(empty);
+            filled.getFluidTank().add(Fluids.WATER, 1000);
+            assertFalse(recipe.getPlan(empty, 1).craftable());
+            assertSame(filled, recipe.getPlan(1).machine());
+            var process = recipe.startWithMultiplier(1);
+            assertNotNull(process);
+            assertSame(filled, process.getMachine());
+            assertSame(empty, recipe.getSelectedMachine());
+            ProcessManager.getInstance().cancel(process);
+        } finally {
+            ProcessManager.getInstance().cancelAll();
+            Items.Wood.restoreQuantity(wood);
+            definition.setCount(0);
+        }
+    }
+
+    @Test
+    void duplicateInRecipeBatchLeavesRegistryAndDefinitionsUntouched() {
+        ContentBootstrap.initialize();
+        String id = "test-recipe-batch-" + UUID.randomUUID();
+        Recipe first = Recipe.builder(id).input(Items.Wood.getAmount(1)).output(Items.Planks.getAmount(1)).energy(0).duration(1).build();
+        Recipe duplicate = Recipe.builder(id).input(Items.Wood.getAmount(2)).output(Items.Planks.getAmount(1)).energy(0).duration(1).build();
+
+        assertThrows(IllegalArgumentException.class, () -> RecipeRegistry.registerAll(List.of(first, duplicate)));
+        assertNull(RecipeRegistry.get(id));
+        assertFalse(first.isImmutable());
+        assertFalse(duplicate.isImmutable());
+    }
+
+    @Test
     void registeredRecipeIsImmutableAndExecutesFluidReservationsExactlyOnce() {
         ContentBootstrap.initialize();
         Machine reactorDefinition = Machines.CHEMICAL_REACTOR;
@@ -105,8 +147,8 @@ class FluidRecipeTest {
         int previousPlanks = Items.Planks.getQuantity();
         Recipe.Builder builder = Recipe.builder("test-fluid-" + UUID.randomUUID())
                 .machine(reactorDefinition).voltage(Energy.VF.LV)
-                .input(Items.Wood, 1).fluidInput(Fluids.WATER, 1_000)
-                .output(Items.Planks, 1).fluidOutput(Fluids.STEAM, 500)
+                .input(Items.Wood.getAmount(1)).fluidInput(Fluids.WATER, 1_000)
+                .output(Items.Planks.getAmount(1)).fluidOutput(Fluids.STEAM, 500)
                 .energy(0).duration(2);
         try {
             reactorDefinition.setCount(0);
@@ -118,7 +160,7 @@ class FluidRecipeTest {
 
             Recipe definition = builder.build();
             RecipeRegistry.register(definition);
-            builder.input(Items.Wood, 1);
+            builder.input(Items.Wood.getAmount(1));
             assertEquals(1, definition.itemInputs().get(Items.Wood));
             assertThrows(UnsupportedOperationException.class,
                     () -> definition.fluidInputs().put(Fluids.STEAM, 1L));

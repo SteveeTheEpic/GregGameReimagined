@@ -3,6 +3,7 @@ package de.stevee.greggame.domain.machine;
 import de.stevee.greggame.domain.crafting.modifier.Modifier;
 import de.stevee.greggame.domain.crafting.modifier.ModifierStats;
 import de.stevee.greggame.domain.item.Item;
+import de.stevee.greggame.domain.item.ItemBuffer;
 import de.stevee.greggame.domain.machine.module.Module;
 import de.stevee.greggame.domain.machine.structure.FormationResult;
 import de.stevee.greggame.domain.machine.structure.MachinePart;
@@ -21,6 +22,8 @@ import java.util.List;
 public class Machine extends Item {
     private final ArrayList<Module> modules = new ArrayList<>();
     private final ArrayList<Machine> ownedInstances = new ArrayList<>();
+    private final ItemBuffer itemInputBuffer;
+    private final ItemBuffer itemOutputBuffer;
     @Getter
     private final int maxModules;
     private final Machine definition;
@@ -47,6 +50,131 @@ public class Machine extends Item {
     private Energy.VF maximumOperatingTier;
     private Energy.VF energyHatchTier;
     private boolean overclockingEnabled;
+    private boolean productionPaused;
+    private NanochipComplex nanochip;
+
+    public NanochipComplex nanochip() {
+        synchronized (GameStateLock.LOCK) {
+            if (!isInstance() || getDefinition() != Machines.NANOCHIP_ASSEMBLY_COMPLEX) {
+                throw new IllegalStateException("Select an owned Nanochip Assembly Complex");
+            }
+            if (nanochip == null) nanochip = new NanochipComplex(this);
+            return nanochip;
+        }
+    }
+    private String repeatRecipeId = "";
+    private boolean fluidLogisticsEnabled;
+    private boolean itemLogisticsEnabled;
+    private String steamSourceId = "";
+    private int baseAmperage;
+    private int amperageMultiplier = 1;
+    private int developmentTier = 1;
+    private double processTimeMultiplier = 1.0;
+    private double processEnergyMultiplier = 1.0;
+
+    public int getDevelopmentTier() {
+        synchronized (GameStateLock.LOCK) { return developmentTier; }
+    }
+
+    public boolean supportsDevelopmentTier(int tier) {
+        return tier == 1 || tier >= 2 && tier <= 4 && MachineDevelopment.forMachine(this) != null;
+    }
+
+    public void restoreDevelopmentTier(int tier) {
+        synchronized (GameStateLock.LOCK) {
+            if (!supportsDevelopmentTier(tier)) throw new IllegalArgumentException("Unsupported machine development tier");
+            developmentTier = tier;
+        }
+    }
+
+    public int developmentBatchMultiplier() { return getDevelopmentTier() >= 3 ? 4 : 1; }
+    public boolean hasPerfectOverclocking() { return getDevelopmentTier() == 4; }
+    private boolean unlimitedEnergyStorage;
+
+    public Machine setBaseAmperage(int amps) {
+        synchronized (GameStateLock.LOCK) {
+            if (amps < 1) throw new IllegalArgumentException("Amperage must be positive");
+            baseAmperage = amps;
+            return this;
+        }
+    }
+
+    public long getPortAmperage() {
+        synchronized (GameStateLock.LOCK) {
+            int standard = isMultiblock() && !isEnergyStorage() ? 2 : 4;
+            return (long) (baseAmperage == 0 ? standard : baseAmperage) * amperageMultiplier;
+        }
+    }
+
+    public int getAmperageMultiplier() {
+        synchronized (GameStateLock.LOCK) { return amperageMultiplier; }
+    }
+
+    public void setAmperageMultiplier(int multiplier) {
+        synchronized (GameStateLock.LOCK) {
+            if (multiplier != 1 && (multiplier != 2 && multiplier != 4 && multiplier != 8
+                    || !isMultiblock() || role != MachineRole.PRODUCTION || definition == Machines.NANOCHIP_ASSEMBLY_COMPLEX)) {
+                throw new IllegalArgumentException("Unsupported amperage upgrade");
+            }
+            amperageMultiplier = multiplier;
+        }
+    }
+
+    public boolean isFluidLogisticsEnabled() {
+        synchronized (GameStateLock.LOCK) { return fluidLogisticsEnabled; }
+    }
+
+    public ItemBuffer getItemInputBuffer() { return itemInputBuffer; }
+    public ItemBuffer getItemOutputBuffer() { return itemOutputBuffer; }
+
+    public int factoryBufferCapacity() {
+        return switch (definition.getVoltageTier()) {
+            case ULV, LV, MV, HV -> 256;
+            case EV, IV, LuV, ZPM, UV, UHV -> 16_384;
+            case UEV, UIV -> 16_777_216;
+            case UMV, UXV, OpV, MAX -> Integer.MAX_VALUE;
+        };
+    }
+
+    public boolean isItemLogisticsEnabled() {
+        synchronized (GameStateLock.LOCK) { return itemLogisticsEnabled; }
+    }
+
+    public void setItemLogisticsEnabled(boolean enabled) {
+        synchronized (GameStateLock.LOCK) {
+            if (enabled && (!isInstance() || MachineRegistry.instanceById(id()) != this
+                    || role != MachineRole.PRODUCTION)) {
+                throw new IllegalArgumentException("Select an owned production machine");
+            }
+            itemLogisticsEnabled = enabled;
+        }
+    }
+
+    public String getSteamSourceId() {
+        synchronized (GameStateLock.LOCK) { return steamSourceId; }
+    }
+
+    public void restoreSteamSource(String sourceId) {
+        synchronized (GameStateLock.LOCK) { steamSourceId = sourceId; }
+    }
+
+    public void setFluidLogisticsEnabled(boolean enabled) {
+        synchronized (GameStateLock.LOCK) {
+            if (enabled && (!isInstance() || MachineRegistry.instanceById(id()) != this
+                    || getFluidTank().capacity() == 0)) {
+                throw new IllegalArgumentException("Select an owned machine with a fluid tank");
+            }
+            fluidLogisticsEnabled = enabled;
+        }
+    }
+
+    public String getRepeatRecipeId() {
+        synchronized (GameStateLock.LOCK) { return repeatRecipeId; }
+    }
+
+    public void restoreRepeatRecipe(String recipeId) {
+        synchronized (GameStateLock.LOCK) { repeatRecipeId = java.util.Objects.requireNonNull(recipeId); }
+    }
     private Fluid generatorFuelFluid;
     private long generatorFluidConsumption;
     private boolean heatingCoilCapable;
@@ -65,6 +193,8 @@ public class Machine extends Item {
         this.maximumOperatingTier = this.voltageTier;
         this.maxModules = Math.max(0, maxModules);
         this.definition = this;
+        this.itemInputBuffer = new ItemBuffer(factoryBufferCapacity());
+        this.itemOutputBuffer = new ItemBuffer(factoryBufferCapacity());
         this.instanceNumber = 0;
         if (canonical) MachineRegistry.register(this);
         family = name;
@@ -74,6 +204,8 @@ public class Machine extends Item {
         super(template.id() + ".instance." + instanceNumber,
                 template.displayName() + " #" + instanceNumber, false, 0, false, false);
         this.definition = template.definition;
+        this.itemInputBuffer = new ItemBuffer(template.factoryBufferCapacity());
+        this.itemOutputBuffer = new ItemBuffer(template.factoryBufferCapacity());
         this.instanceNumber = instanceNumber;
         this.maxModules = template.maxModules;
         this.maxUsage = template.maxUsage;
@@ -81,7 +213,12 @@ public class Machine extends Item {
         this.maximumOperatingTier = template.maximumOperatingTier;
         this.energyHatchTier = template.energyHatchTier;
         this.overclockingEnabled = template.overclockingEnabled;
+        this.processTimeMultiplier = template.processTimeMultiplier;
+        this.processEnergyMultiplier = template.processEnergyMultiplier;
         this.maxParallel = template.maxParallel;
+        this.baseAmperage = template.baseAmperage;
+        this.amperageMultiplier = template.amperageMultiplier;
+        this.unlimitedEnergyStorage = template.unlimitedEnergyStorage;
         this.description = template.description;
         this.requiredCircuit = template.requiredCircuit;
         this.generatorFuel = template.generatorFuel;
@@ -212,11 +349,24 @@ public class Machine extends Item {
         }
     }
 
+    public boolean isProductionPaused() {
+        synchronized (GameStateLock.LOCK) { return productionPaused; }
+    }
+
+    public void setProductionPaused(boolean paused) {
+        synchronized (GameStateLock.LOCK) {
+            if (!isInstance() || role != MachineRole.PRODUCTION) {
+                throw new IllegalStateException("Only a production machine instance can be paused");
+            }
+            productionPaused = paused;
+        }
+    }
+
     public boolean isAvailable() {
         synchronized (GameStateLock.LOCK) {
             boolean stillOwned = definition == this
                     || definition.getOwnedInstance(instanceNumber) == this;
-            return stillOwned && quantity > 0 && (assembly == null || formed);
+            return stillOwned && !productionPaused && quantity > 0 && (assembly == null || formed);
         }
     }
     public boolean isMultiblock() {
@@ -256,9 +406,7 @@ public class Machine extends Item {
             if (assembly == null) return new FormationResult(true, List.of(), java.util.Set.of());
             boolean wasFormed = formed;
             FormationResult result = assembly.validateAndForm();
-            if (!wasFormed && result.formed()) {
-                QuestService.getInstance().recordMultiblockFormed(definition.name);
-            }
+            reportFormation(wasFormed);
             return result;
         }
     }
@@ -322,23 +470,16 @@ public class Machine extends Item {
                 throw new IllegalArgumentException("Energy hatch tier exceeds the machine operating limit");
             }
             energyHatchTier = tier;
+            boolean wasFormed = formed;
             assembly.setEnergyHatchTier(tier.ordinal());
+            reportFormation(wasFormed);
             return this;
         }
     }
     public long getMaxPowerPerTick(Energy.VF packetTier) {
         synchronized (GameStateLock.LOCK) {
-            if (assembly == null) return Energy.getMaxDrawPerTick(packetTier);
-            int hatches = assembly.getParts().getOrDefault(MachinePart.ENERGY_INPUT, 0);
-            long hatchBudget;
-            try {
-                hatchBudget = Math.multiplyExact(
-                        Math.multiplyExact((energyHatchTier == null ? voltageTier : energyHatchTier)
-                                .getVoltage(), 2L), hatches);
-            } catch (ArithmeticException exception) {
-                hatchBudget = Long.MAX_VALUE;
-            }
-            return Math.min(hatchBudget, Energy.getMaxDrawPerTick(packetTier));
+            int hatches = assembly == null ? 1 : assembly.getParts().getOrDefault(MachinePart.ENERGY_INPUT, 0);
+            return Energy.getMaxDrawPerTick(packetTier, getPortAmperage() * hatches);
         }
     }
     public MachineRole getRole() {
@@ -384,6 +525,27 @@ public class Machine extends Item {
     public int getMaxParallel() {
         synchronized (GameStateLock.LOCK) { return maxParallel; }
     }
+
+    /** Sets this machine's inherent throughput and energy trade-off, before module modifiers. */
+    public Machine setProcessEconomy(double timeMultiplier, double energyMultiplier) {
+        synchronized (GameStateLock.LOCK) {
+            if (!Double.isFinite(timeMultiplier) || timeMultiplier <= 0
+                    || !Double.isFinite(energyMultiplier) || energyMultiplier <= 0) {
+                throw new IllegalArgumentException("Process time and energy multipliers must be positive and finite");
+            }
+            processTimeMultiplier = timeMultiplier;
+            processEnergyMultiplier = energyMultiplier;
+            return this;
+        }
+    }
+
+    public double getProcessTimeMultiplier() {
+        synchronized (GameStateLock.LOCK) { return processTimeMultiplier; }
+    }
+
+    public double getProcessEnergyMultiplier() {
+        synchronized (GameStateLock.LOCK) { return processEnergyMultiplier; }
+    }
     public Machine setDescription(String description) {
         synchronized (GameStateLock.LOCK) {
             this.description = java.util.Objects.requireNonNull(description);
@@ -427,15 +589,25 @@ public class Machine extends Item {
     public Machine setPartCount(MachinePart part, int count) {
         synchronized (GameStateLock.LOCK) {
             if (assembly == null) throw new IllegalStateException("Machine is not a multiblock");
+            boolean wasFormed = formed;
             assembly.setPartCount(part, count);
+            reportFormation(wasFormed);
             return this;
         }
     }
     public Machine setCasing(String casingName, int count) {
         synchronized (GameStateLock.LOCK) {
             if (assembly == null) throw new IllegalStateException("Machine is not a multiblock");
+            boolean wasFormed = formed;
             assembly.setCasing(casingName, count);
+            reportFormation(wasFormed);
             return this;
+        }
+    }
+
+    private void reportFormation(boolean previouslyFormed) {
+        if (definition != this && !previouslyFormed && formed) {
+            QuestService.getInstance().recordMultiblockFormed(definition.id());
         }
     }
     public String getName() { return name; }
@@ -445,7 +617,7 @@ public class Machine extends Item {
     public Machine setCount(int count) {
         synchronized (GameStateLock.LOCK) {
             restoreQuantity(Math.max(0, count));
-            if (energyStorageCapacity > 0) Energy.refreshStorageCapacity();
+            if (isEnergyStorage()) Energy.refreshStorageCapacity();
             return this;
         }
     }
@@ -482,10 +654,10 @@ public class Machine extends Item {
             if (assembly == null) return generatorEuPerTick;
             int dynamos = assembly.getParts().getOrDefault(MachinePart.DYNAMO_OUTPUT, 0);
             try {
-                long amps = Math.multiplyExact(energyHatchTier.getVoltage(), 2L);
-                return Math.min(generatorEuPerTick, Math.multiplyExact(amps, dynamos));
+                long portPower = Math.multiplyExact(getEnergyHatchTier().getVoltage(), getPortAmperage());
+                return Math.min(generatorEuPerTick, Math.multiplyExact(portPower, dynamos));
             } catch (ArithmeticException exception) {
-                return Long.MAX_VALUE;
+                return generatorEuPerTick;
             }
         }
     }
@@ -504,7 +676,20 @@ public class Machine extends Item {
         }
     }
     public boolean isEnergyStorage() {
-        synchronized (GameStateLock.LOCK) { return energyStorageCapacity > 0; }
+        synchronized (GameStateLock.LOCK) { return energyStorageCapacity > 0 || unlimitedEnergyStorage; }
+    }
+
+    public Machine setUnlimitedEnergyStorage(Energy.VF tier) {
+        synchronized (GameStateLock.LOCK) {
+            setEnergyStorage(1, tier);
+            energyStorageCapacity = 0;
+            unlimitedEnergyStorage = true;
+            return this;
+        }
+    }
+
+    public boolean isUnlimitedEnergyStorage() {
+        synchronized (GameStateLock.LOCK) { return unlimitedEnergyStorage; }
     }
 
     public Machine setFluidCapacity(long capacityMilliBuckets) {
@@ -539,6 +724,7 @@ public class Machine extends Item {
     public ModifierStats getModifierStats() {
         synchronized (GameStateLock.LOCK) {
             ModifierStats stats = new ModifierStats();
+            stats.multiplySpeed(processTimeMultiplier).multiplyEnergy(processEnergyMultiplier);
             for (Module module : modules) {
                 for (Modifier modifier : module.getModifiers()) {
                     modifier.modify(stats);
@@ -549,9 +735,6 @@ public class Machine extends Item {
     }
 
     public double getSpeedModifier() { return getModifierStats().getSpeedMultiplier(); }
-    public double getEnergyModifier() { return getModifierStats().getEnergyMultiplier(); }
-    public double getEnergyConstants() { return getModifierStats().getEnergyConstant(); }
-    public double getInputModifier() { return getModifierStats().getInputMultiplier(); }
 
     public List<Modifier> getAllModifiers() {
         synchronized (GameStateLock.LOCK) {

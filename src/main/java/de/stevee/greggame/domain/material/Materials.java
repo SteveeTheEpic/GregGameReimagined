@@ -42,6 +42,9 @@ public final class Materials {
     public static final Material TUNGSTENSTEEL = alloy("Tungstensteel", false);
     public static final Material HSS_G = alloy("HSS-G", false);
     public static final Material OSMIRIDIUM = alloy("Osmiridium", true);
+    public static final Material RHODIUM_PLATED_PALLADIUM = simpleAlloy("Rhodium-Plated Palladium");
+    public static final Material MHD_STAR_MATTER = speculativeMetal("Magnetohydrodynamically Constrained Star Matter");
+    public static final Material MAGMATTER = speculativeMetal("MagMatter");
     public static final Material RURIDIT = simpleAlloy("Ruridit");
     public static final Material NAQUADAH = speculativeMetal("Naquadah");
     public static final Material ENRICHED_NAQUADAH = speculativeMetal("Enriched Naquadah");
@@ -110,7 +113,10 @@ public final class Materials {
         if (conductive) material.addFlags(WIRE, FINE_WIRE, FOIL, CABLE);
         if (id.equals("Iron") || id.equals("Copper")) material.setRequiredTier(1);
         Progression.Tier miningTier = Progression.getInstance().materialTier(id);
-        if (id.equals("Titanium")) {
+        if (id.equals("Aluminium")) {
+            // The first Aluminium plates commission the MV workshop and its Omni Tool.
+            miningTier = Progression.Tier.LV;
+        } else if (id.equals("Titanium")) {
             // Titanium is an input to the HV tool, so MV tools must be able to gather its ore.
             miningTier = Progression.Tier.MV;
         }

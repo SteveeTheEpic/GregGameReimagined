@@ -91,5 +91,16 @@ public final class MultiblockAssembly {
         }
     }
 
+    /** Configures the parts included with a controller. Heating coils are installed separately. */
+    public FormationResult configureStandard() {
+        synchronized (GameStateLock.LOCK) {
+            parts.clear();
+            parts.putAll(definition.standardParts(machine.getHeatingCoil() != null));
+            casingName = definition.requiredCasing();
+            casingCount = definition.requiredCasingCount();
+            return validateAndForm();
+        }
+    }
+
     private void revalidate() { validateAndForm(); }
 }

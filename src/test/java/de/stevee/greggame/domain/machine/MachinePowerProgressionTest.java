@@ -2,6 +2,8 @@ package de.stevee.greggame.domain.machine;
 
 
 import de.stevee.greggame.domain.crafting.Recipe;
+import de.stevee.greggame.domain.crafting.RecipeRegistry;
+import de.stevee.greggame.application.service.MultiblockUpgrades;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.domain.energy.Energy;
 import de.stevee.greggame.domain.fluid.Fluid;
@@ -18,6 +20,38 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MachinePowerProgressionTest {
+    @Test
+    void paidBatchUpgradeAffectsOnlyTheSelectedMultiblock() {
+        ContentBootstrap.initialize();
+        var definition = Machines.COKE_STEAM_PLANT;
+        int count = definition.getCount();
+        int casings = Items.ULV_CASING.getQuantity();
+        try {
+            definition.setCount(count + 2);
+            var first = definition.getOwnedInstances().get(count);
+            var second = definition.getOwnedInstances().get(count + 1);
+            first.getAssembly().configureStandard();
+            second.getAssembly().configureStandard();
+            Items.ULV_CASING.restoreQuantity(4);
+            var option = MultiblockUpgrades.availableUpgrades(first).stream()
+                    .filter(upgrade -> upgrade.kind() == MultiblockUpgrades.Kind.PARALLEL).findFirst().orElseThrow();
+            MultiblockUpgrades.apply(first, option.kind(), option.target());
+            assertEquals(2, Items.ULV_CASING.getQuantity());
+            assertEquals(option.target(), first.getMaxParallel());
+            assertEquals(definition.getMaxParallel(), second.getMaxParallel());
+            var recipe = RecipeRegistry.get("Continuous Coke Steam");
+            assertEquals(option.target(), recipe.getMachineBatchLimit(first));
+            assertEquals(second.getMaxParallel(), recipe.getMachineBatchLimit(second));
+            assertThrows(IllegalArgumentException.class, () ->
+                    MultiblockUpgrades.apply(first, option.kind(), option.target()));
+            assertEquals(2, Items.ULV_CASING.getQuantity());
+            assertTrue(MultiblockUpgrades.availableUpgrades(Machines.BOILER).isEmpty());
+        } finally {
+            Items.ULV_CASING.restoreQuantity(casings);
+            definition.setCount(count);
+        }
+    }
+
     @Test
     void hatchTierCapsOverclockWhileAdditionalHatchesIncreaseParallelPower() {
         ContentBootstrap.initialize();
@@ -53,8 +87,8 @@ class MachinePowerProgressionTest {
             Items.Planks.restoreQuantity(0);
 
             Recipe recipe = new Recipe("hatch-overclock-" + UUID.randomUUID())
-                    .addItem(Items.Wood, 1)
-                    .addOutput(Items.Planks, 1)
+                    .addItem(Items.Wood.getAmount(1))
+                    .addOutput(Items.Planks.getAmount(1))
                     .requireMachine(assembler)
                     .setRequiredVoltage(Energy.VF.LV)
                     .setRequiredEnergy(200_000)
@@ -77,7 +111,10 @@ class MachinePowerProgressionTest {
 
             assembler.setPartCount(MachinePart.ENERGY_INPUT, 1);
             assembler.setEnergyHatchTier(Energy.VF.MV);
-            var overclockedPlan = recipe.getPlan(assembler, 8);
+            var largeBatch = recipe.getPlan(assembler, 8);
+            assertEquals(3, largeBatch.parallel(), "The higher voltage would reduce the requested batch");
+            assertEquals(Energy.VF.LV, largeBatch.operatingVoltage());
+            var overclockedPlan = recipe.getPlan(assembler, 1);
             assertTrue(overclockedPlan.craftable(), overclockedPlan.reason());
             assertEquals(Energy.VF.MV, overclockedPlan.operatingVoltage());
             assertEquals(1, overclockedPlan.overclockLevels());

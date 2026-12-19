@@ -1,6 +1,14 @@
 # GregGameReimagined – UI / Process / Debug Overhaul
 
+## Recipe-chain fidelity
+- Added a powered Steel EBF Batch that consumes coke and turns two Steel Dust into two ingots; the primitive furnace recipe remains available for the LV bootstrap. The EBF itself can be assembled from ULV casings and primitive parts.
+- Cable insulation now consumes Rubber Sheets, connecting rubber finishing to copper and higher-tier cable production.
+- Kept the aluminium Bayer digestion → alumina precipitation → Hall-Heroult reduction chain as an alternate chemical route alongside basic ore processing.
+- The MV component quest now requires gathering Aluminium Ore, crushing and smelting it, and forming plates before casing/circuit assembly. It also checks the actual Macerator → EBF dust transfer and EBF → Bender ingot transfer, making a formed, LV-powered aluminium production line the first required automation milestone.
+
 ## Crafting and autosave overhaul
+- Production machines now have separate finite input and output buffers. Repeat recipes consume and produce locally; players configure item links between machine buffers and shared inventory or other machines, set each link to 1, 4, 16, or 64 items/t, and inspect missing-source, disabled-line, and full-buffer diagnostics. Buffers, links, and machine logistics settings persist in saves and synchronize in multiplayer.
+- Recipe costs now use duration and tier-based EU/t: ULV recipes are free, LV starts at 32 EU/t (2^5), and each higher tier is 4x (2^(3 + 2 × zero-based tier ordinal)).
 - Recipe rows now show only their existing bracketed availability label and recipe name; green indicates that the shared recipe plan is currently craftable, while unavailable recipes remain uncolored. The selected recipe panel shows the current plan, inputs, outputs, tool requirements, tier, energy, and duration.
 - Craft information wraps to terminal width and pages through every detail line. Page Up/Down scrolls the information panel while Craft is active and retains action-log scrolling in other sections.
 - Tool tiers now use `ProgressionTier` as structured state, with a separate Omnitool inventory stack for each tier. Upgrade recipes consume the previous-tier tool and produce the next-tier tool; independent lower-tier crafting cannot downgrade a higher-tier tool. Downgrade attempts fail before reserving resources.

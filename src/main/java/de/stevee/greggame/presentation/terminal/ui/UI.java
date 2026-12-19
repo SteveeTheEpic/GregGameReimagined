@@ -1,5 +1,9 @@
 package de.stevee.greggame.presentation.terminal.ui;
 
+import de.stevee.greggame.domain.crafting.autocrafting.AutomationVisibility;
+
+import de.stevee.greggame.application.service.PlayerActions;
+
 import com.googlecode.lanterna.TerminalSize;
 import com.googlecode.lanterna.TerminalPosition;
 import com.googlecode.lanterna.gui2.*;
@@ -9,19 +13,31 @@ import com.googlecode.lanterna.input.KeyType;
 import com.googlecode.lanterna.input.MouseAction;
 import com.googlecode.lanterna.input.MouseActionType;
 import de.stevee.greggame.presentation.terminal.render.SearchPanel;
+import de.stevee.greggame.presentation.terminal.render.DesktopTheme;
+import de.stevee.greggame.presentation.terminal.render.DesktopAppearance;
+import de.stevee.greggame.domain.energy.Energy;
+import de.stevee.greggame.domain.progression.Progression;
 import de.stevee.greggame.domain.inventory.InventoryPins;
+import de.stevee.greggame.domain.item.AutoFarming;
+import de.stevee.greggame.domain.machine.NanochipComplex;
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.domain.process.GameProcess;
 import de.stevee.greggame.domain.process.ProcessManager;
 import de.stevee.greggame.infrastructure.network.MultiplayerService;
+import de.stevee.greggame.infrastructure.persistence.SaveService;
 import de.stevee.greggame.presentation.terminal.component.HoverActionListBox;
+import de.stevee.greggame.presentation.terminal.component.AccentLabel;
+import de.stevee.greggame.presentation.terminal.component.MouseHitTest;
 import de.stevee.greggame.presentation.terminal.component.ProgressList;
+import de.stevee.greggame.presentation.terminal.component.VoltageBanner;
 import de.stevee.greggame.application.service.TutorialService;
+import de.stevee.greggame.application.service.VoltageTierPreviews;
 import de.stevee.greggame.domain.quest.QuestDefinition;
 import de.stevee.greggame.domain.quest.QuestService;
 import de.stevee.greggame.presentation.terminal.window.Section;
+import de.stevee.greggame.presentation.terminal.window.GameWindow;
 import de.stevee.greggame.presentation.terminal.window.PanelAvailability;
 import de.stevee.greggame.presentation.terminal.panel.*;
 import de.stevee.greggame.application.Controller;
@@ -32,9 +48,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.logging.Logger;
-
-import static de.stevee.greggame.domain.item.Items.Items_List;
-
 
 public class UI {
     public static WindowBasedTextGUI gui;
@@ -49,7 +62,9 @@ public class UI {
     private final Panel mainArea;
     private final Panel craftView;
     private final Label notification = new Label("");
-    private final Label networkStatus = new Label("Multiplayer: offline | H host, J join, L leave");
+    private final VoltageBanner voltageProgress = new VoltageBanner();
+    private final VoltageTierPreviews voltagePreviews = new VoltageTierPreviews();
+    private final Label networkStatus = new AccentLabel("Multiplayer: offline | H host, J join, L leave");
 
     private final SidePanel sidePanel;
     private final FarmPanel farmPanel;
@@ -58,10 +73,13 @@ public class UI {
     private final InventoryPanel inventoryPanel;
     @Getter
     private final MachinePanel machinePanel;
+    private final ProductionPanel productionPanel = new ProductionPanel();
     private final EnergyPanel energyPanel;
     @Getter
     private final ProcessPanel processPanel;
     private final SavePanel savePanel;
+    private final DesktopAppearance appearance;
+    private final SettingsPanel settingsPanel;
     private final AutoCraftingPanel autoCraftingPanel;
     @Getter
     private final QuestPanel questPanel;
@@ -71,15 +89,19 @@ public class UI {
     private final ModifierState modifierState = new ModifierState();
     private List<Section> visibleSections = List.of();
     private long notificationExpiresAt;
+    private long autoFarmInventoryRevision;
+    private long nanochipInventoryRevision;
 
     @Getter
     private Section activeSection = Section.CRAFT;
 
-    public UI(Controller controller) {
+    public UI(Controller controller, DesktopAppearance appearance) {
         ContentBootstrap.initialize();
+        de.stevee.greggame.application.service.GameMessages.setListener(this::logInfo);
         QuestService.getInstance().initialize();
         INSTANCE = this;
         this.controller = controller;
+        this.appearance = appearance;
         root = new Panel(new BorderLayout());
 
         sidePanel = new SidePanel();
@@ -88,21 +110,17 @@ public class UI {
         root.addComponent(sidePanel.withBorder(Borders.singleLine("Navigation")), BorderLayout.Location.LEFT);
 
         notification.setVisible(false);
-        root.addComponent(notification, BorderLayout.Location.TOP);
-        networkStatus.setForegroundColor(com.googlecode.lanterna.TextColor.ANSI.CYAN_BRIGHT);
+        var header = new Panel(new LinearLayout(Direction.VERTICAL));
+        voltageProgress.setLayoutData(LinearLayout.createLayoutData(LinearLayout.Alignment.Fill));
+        header.addComponent(voltageProgress);
+        header.addComponent(notification);
+        root.addComponent(header, BorderLayout.Location.TOP);
         root.addComponent(networkStatus, BorderLayout.Location.BOTTOM);
 
         this.mainArea = new Panel(new BorderLayout());
         root.addComponent(mainArea, BorderLayout.Location.CENTER);
 
-        farmPanel = new FarmPanel("Farm");
-        for (Item item : Items_List) {
-            if (item.farmable) {
-                farmPanel.getList().addItem(item.displayName(), () -> {
-                    if (!MultiplayerService.getInstance().requestFarm(item)) item.farm();
-                });
-            }
-        }
+        farmPanel = new FarmPanel();
 
         inventoryPanel = new InventoryPanel();
 
@@ -112,6 +130,7 @@ public class UI {
 
         energyPanel = new EnergyPanel();
         savePanel = new SavePanel();
+        settingsPanel = new SettingsPanel(appearance, this::refreshVoltageProgress, this::logInfo);
         autoCraftingPanel = new AutoCraftingPanel(this);
         questPanel = new QuestPanel();
         QuestService.getInstance().setCompletionListener(this::onQuestCompleted);
@@ -156,6 +175,10 @@ public class UI {
             case CRAFT -> mainArea.addComponent(craftView, BorderLayout.Location.CENTER);
             case ENERGY -> mainArea.addComponent(energyPanel.getRoot(), BorderLayout.Location.CENTER);
             case MACHINES -> mainArea.addComponent(machinePanel.getRoot(), BorderLayout.Location.CENTER);
+            case PRODUCTION -> {
+                productionPanel.refresh(true);
+                mainArea.addComponent(productionPanel.getRoot(), BorderLayout.Location.CENTER);
+            }
             case PROCESS -> mainArea.addComponent(processPanel.getRoot(), BorderLayout.Location.CENTER);
             case SAVES -> {
                 savePanel.refresh();
@@ -165,6 +188,10 @@ public class UI {
                 autoCraftingPanel.refresh();
                 mainArea.addComponent(autoCraftingPanel.getRoot(), BorderLayout.Location.CENTER);
             }
+            case SETTINGS -> {
+                settingsPanel.refresh();
+                mainArea.addComponent(settingsPanel.getRoot(), BorderLayout.Location.CENTER);
+            }
             case QUIT -> {}
         }
         refreshAll();
@@ -172,19 +199,79 @@ public class UI {
         focusMain();
     }
 
-    public void refreshEnergy() { energyPanel.refresh(); }
-    public void refreshProcesses() { processPanel.update(); }
+    public void refreshEnergy() {
+        refreshVoltageProgress();
+        energyPanel.refresh();
+    }
+
+    private void refreshVoltageProgress() {
+        var display = gui;
+        if (display != null && Thread.currentThread() != display.getGUIThread().getThread()) {
+            display.getGUIThread().invokeLater(this::refreshVoltageProgress);
+            return;
+        }
+        var tier = Progression.networkVoltage();
+        boolean developer = SaveService.DEVELOPER_SLOT.equals(SaveService.getInstance().getCurrentSlot());
+        boolean changed = appearance.refresh(tier, developer);
+        var look = appearance.look();
+        voltageProgress.show(tier, look, Energy.getStored(), Energy.getCapacity(), Energy.hasUnlimitedStorage());
+        if (activeSection == Section.FARM) farmPanel.refresh();
+        if (activeSection == Section.INVENTORY) refreshPassiveInventory();
+        if (display != null && display.getTheme() instanceof DesktopTheme theme && theme.tier() != look.theme()) {
+            display.setTheme(DesktopTheme.forTier(look.theme()));
+        }
+        if (changed && activeSection == Section.SETTINGS) settingsPanel.refresh();
+        refreshVoltagePreview(display);
+    }
+
+    public void resetVoltagePreviews() { voltagePreviews.reset(); }
+
+    private void refreshVoltagePreview(WindowBasedTextGUI display) {
+        var mode = MultiplayerService.getInstance().getMode();
+        if (mode == MultiplayerService.Mode.CONNECTING) {
+            voltagePreviews.reset();
+            return;
+        }
+        voltagePreviews.observe(mode == MultiplayerService.Mode.CLIENT);
+        if (display == null || !(display.getActiveWindow() instanceof GameWindow)) return;
+        var preview = voltagePreviews.poll();
+        if (preview == null) return;
+        display.addWindow(new VoltagePreviewWindow(preview, display.getScreen().getTerminalSize(), () -> {
+            try {
+                setActiveSection(Section.QUESTBOOK);
+                questPanel.focusQuest(preview.questId());
+            } catch (IOException exception) {
+                logInfo(exception.getMessage());
+            }
+        }));
+    }
+
+    private void refreshPassiveInventory() {
+        long farm = AutoFarming.harvestRevision();
+        long nanochip = NanochipComplex.inventoryRevision();
+        if (farm != autoFarmInventoryRevision || nanochip != nanochipInventoryRevision) {
+            inventoryPanel.refresh();
+            autoFarmInventoryRevision = farm;
+            nanochipInventoryRevision = nanochip;
+        }
+    }
+    public void refreshProcesses() {
+        processPanel.update();
+        if (activeSection == Section.MACHINES) machinePanel.refreshProcessing();
+        if (activeSection == Section.PRODUCTION) productionPanel.refresh(false);
+    }
     public void refreshCraftAvailability() { craftPanel.refreshAvailability(); }
     public void refreshSaveStatus() { savePanel.refreshStatus(); }
     public void refreshAutoCrafting() { autoCraftingPanel.refresh(); }
 
     private void onQuestCompleted(QuestDefinition quest) {
-        logInfo("Quest complete: " + quest.name());
+        if (AutomationVisibility.showsQuest(quest)) logInfo("Quest complete: " + quest.name());
         questPanel.refreshNow();
         refreshAll();
     }
 
     public void refreshAll() {
+        refreshVoltageProgress();
         refreshPanelAvailability();
         inventoryPanel.refresh();
         machinePanel.refresh();
@@ -301,7 +388,7 @@ public class UI {
         return section == Section.FARM || section == Section.CRAFT || section == Section.INVENTORY
                 || section == Section.ENERGY || section == Section.QUESTBOOK || section == Section.PROCESS
                 || section == Section.MACHINES || section == Section.AUTOCRAFT
-                || section == Section.QUIT;
+                || section == Section.SETTINGS || section == Section.QUIT;
     }
 
     private void refreshContextMenu() {
@@ -381,6 +468,14 @@ public class UI {
                 openOnScreenKeyboard(textBox);
                 return true;
             }
+            case Button button when activeSection == Section.SETTINGS || activeSection == Section.MACHINES
+                    || activeSection == Section.QUESTBOOK -> {
+                if (action.getButton() == 1) {
+                    button.takeFocus();
+                    button.handleInput(new KeyStroke(KeyType.Enter));
+                }
+                return true;
+            }
             default -> {
             }
         }
@@ -412,6 +507,10 @@ public class UI {
         }
 
     public boolean handleTab() {
+        if (activeSection == Section.SETTINGS) {
+            settingsPanel.toggleCategory();
+            return true;
+        }
         if (activeSection == Section.CRAFT) {
             craftPanel.cycleFocus();
             return true;
@@ -444,7 +543,7 @@ public class UI {
                 Item item = inventoryPanel.getSelectedItem();
                 if (item != null) {
                     boolean wasPinned = InventoryPins.isPinned(item.name);
-                    InventoryPins.toggle(item);
+                    PlayerActions.togglePin(item);
                     inventoryPanel.refresh();
                     logInfo((wasPinned ? "Unpinned " : "Pinned ") + item.displayName());
                 }
@@ -491,7 +590,7 @@ public class UI {
                     boolean pinned = InventoryPins.isPinned(item.name);
                     actions.add(ContextMenuWindow.ContextAction.of(pinned ? "unpin" : "pin",
                             pinned ? "Unpin" : "Pin", () -> {
-                                InventoryPins.toggle(item);
+                                PlayerActions.togglePin(item);
                                 inventoryPanel.refresh();
                                 logInfo((pinned ? "Unpinned " : "Pinned ") + item.displayName());
                             }));
@@ -503,7 +602,8 @@ public class UI {
                     actions.add(ContextMenuWindow.ContextAction.of("view", "View recipe",
                             craftPanel::refreshSelection));
                 }
-            } else if (activeSection == Section.FARM && target == farmPanel.getList()) {
+            } else if (activeSection == Section.FARM && target == farmPanel.getList()
+                    && farmPanel.hasManualSelection()) {
                 actions.add(ContextMenuWindow.ContextAction.of("harvest", "Harvest",
                         farmPanel.getList()::activateSelectedByMouse));
             } else if (activeSection == Section.MACHINES && target == machinePanel.getMachineList()) {
@@ -556,7 +656,7 @@ public class UI {
     private static void collectInteractables(Component component, TerminalPosition point, int depth,
                                                  List<InteractableAtDepth> found) {
             if (!component.isVisible()) return;
-            if (component instanceof Interactable interactable && contains(component, point)) {
+            if (component instanceof Interactable interactable && MouseHitTest.contains(component, point)) {
                 found.add(new InteractableAtDepth(interactable, depth));
             }
             if (component instanceof Container container) {
@@ -564,15 +664,6 @@ public class UI {
                     collectInteractables(child, point, depth + 1, found);
                 }
             }
-        }
-
-    private static boolean contains(Component component, TerminalPosition point) {
-            TerminalPosition origin = component.getGlobalPosition();
-            TerminalSize size = component.getSize();
-            return origin != null && size != null && point.getColumn() >= origin.getColumn()
-                    && point.getRow() >= origin.getRow()
-                    && point.getColumn() < origin.getColumn() + size.getColumns()
-                    && point.getRow() < origin.getRow() + size.getRows();
         }
 
     private record InteractableAtDepth(Interactable interactable, int depth) { }
@@ -588,10 +679,12 @@ public class UI {
             case QUESTBOOK -> questPanel.focusDefault();
             case INVENTORY -> inventoryPanel.focusDefault();
             case PROCESS -> processPanel.focusDefault();
+            case PRODUCTION -> productionPanel.focusDefault();
             case CRAFT -> craftPanel.focusDefault();
             case ENERGY -> energyPanel.focusDefault();
             case MACHINES -> machinePanel.focusDefault();
             case SAVES -> savePanel.focusDefault();
+            case SETTINGS -> settingsPanel.focusDefault();
             case AUTOCRAFT -> autoCraftingPanel.focusDefault();
             default -> sidePanel.takeFocus();
         }

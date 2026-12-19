@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.crafting.autocrafting;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.energy.Energy;
@@ -24,6 +26,7 @@ import java.util.*;
 
 public final class AutoCraftingService extends Service {
     private static final AutoCraftingService INSTANCE = new AutoCraftingService();
+    private static final long PATTERN_MACHINE_BATCH_LIMIT = 4;
     private final RecipeChainPlanner planner = new RecipeChainPlanner();
     private final LinkedHashMap<String, CraftingPattern> patterns = new LinkedHashMap<>();
     private final LinkedHashMap<String, ProductionRequest> requests = new LinkedHashMap<>();
@@ -77,7 +80,7 @@ public final class AutoCraftingService extends Service {
                     .min(Comparator.comparing(item -> item.name, String.CASE_INSENSITIVE_ORDER))
                     .orElseThrow();
             RecipeChainPlanner.Plan plan = planner.plan(target.name, quantity, selectedRecipe.getId());
-            List<String> chain = plan.steps().stream().map(RecipeChainPlanner.Step::recipeId).toList();
+            List<String> chain = plan.steps().stream().map(RecipeChainPlanner.Step::recipeId).collect(toReadOnlyList());
             pattern.rename(customName);
             pattern.configure(target.name, quantity, chain);
             pattern.markValid();
@@ -123,9 +126,9 @@ public final class AutoCraftingService extends Service {
                 throw exception;
             }
             RecipeChainPlanner.Plan requestPlan = planner.plan(pattern.getTargetItemId(), quantity,
-                    storedPlan.steps().getLast().recipeId());
+                    storedPlan.steps().get(storedPlan.steps().size() - 1).recipeId());
             List<String> requestChain = requestPlan.steps().stream()
-                    .map(RecipeChainPlanner.Step::recipeId).toList();
+                    .map(RecipeChainPlanner.Step::recipeId).collect(toReadOnlyList());
             if (!requestChain.equals(pattern.getRecipeIds())) {
                 pattern.markInvalid("Requested quantity resolved to a different recipe chain");
                 throw new RecipeChainPlanner.PlanException(pattern.getInvalidReason());
@@ -140,6 +143,7 @@ public final class AutoCraftingService extends Service {
 
     public void tick() {
         synchronized (GameStateLock.LOCK) {
+            if (!hasPendingWork()) return;
             if (!isUnlocked()) {
                 requests.values().stream().filter(request -> request.status == RequestStatus.RUNNING
                         || request.status == RequestStatus.WAITING).forEach(request -> {
@@ -165,7 +169,7 @@ public final class AutoCraftingService extends Service {
                     QuestService.getInstance().recordAutoCraftingRequestCompleted();
                     continue;
                 }
-                scheduleAvailableSteps(request, allProcesses);
+                scheduleAvailableSteps(request, ProcessManager.getInstance().getActive());
                 boolean stalled = request.inFlight.values().stream()
                         .map(flight -> processesById.get(flight.processId()))
                         .filter(Objects::nonNull)
@@ -183,11 +187,36 @@ public final class AutoCraftingService extends Service {
         }
     }
 
+    public boolean hasPendingWork() {
+        synchronized (GameStateLock.LOCK) {
+            return requests.values().stream().anyMatch(request -> request.status != RequestStatus.COMPLETED
+                    && request.status != RequestStatus.FAILED);
+        }
+    }
+
+    public void requeueRunningBatches() {
+        synchronized (GameStateLock.LOCK) {
+            ProcessManager manager = ProcessManager.getInstance();
+            Map<String, GameProcess> processes = new HashMap<>();
+            for (GameProcess process : manager.getAll()) processes.put(process.getId(), process);
+            for (ProductionRequest request : requests.values()) {
+                for (String id : request.inFlight.keySet()) {
+                    GameProcess process = processes.get(id);
+                    if (process != null) manager.cancel(process);
+                }
+                updateInFlight(request, processes);
+                if (request.status == RequestStatus.RUNNING || request.status == RequestStatus.STALLED) {
+                    request.status = RequestStatus.WAITING;
+                }
+            }
+        }
+    }
+
     public List<PatternSnapshot> snapshotPatterns() {
         synchronized (GameStateLock.LOCK) {
             return patterns.values().stream().map(pattern -> new PatternSnapshot(pattern.getId(),
                     pattern.getCustomName(), pattern.getTargetItemId(), pattern.getTargetQuantity(),
-                    pattern.getRecipeIds(), pattern.getQuantity(), pattern.getFormatVersion())).toList();
+                    pattern.getRecipeIds(), pattern.getQuantity(), pattern.getFormatVersion())).collect(toReadOnlyList());
         }
     }
 
@@ -220,7 +249,7 @@ public final class AutoCraftingService extends Service {
                         request.patternId, request.targetItemId, request.requestedQuantity,
                         request.completedQuantity,
                         request.plan.steps().stream().map(step -> new RequestStepSnapshot(step.recipeId(),
-                                step.craftCount(), step.outputItemId(), step.outputPerCraft(), step.machineName())).toList(),
+                                step.craftCount(), step.outputItemId(), step.outputPerCraft(), step.machineName())).collect(toReadOnlyList()),
                         List.copyOf(pending), request.plan.baseMaterials(), request.started, status, message));
             }
             return List.copyOf(snapshots);
@@ -255,9 +284,9 @@ public final class AutoCraftingService extends Service {
                 try {
                     List<RecipeChainPlanner.Step> steps = snapshot.steps().stream()
                             .map(step -> new RecipeChainPlanner.Step(step.recipeId(), step.craftCount(),
-                                    step.outputItemId(), step.outputPerCraft(), step.machineName())).toList();
+                                    step.outputItemId(), step.outputPerCraft(), step.machineName())).collect(toReadOnlyList());
                     Map<String, Long> baseFluids = planner.plan(snapshot.targetItemId(),
-                            snapshot.requestedQuantity(), steps.getLast().recipeId()).baseFluids();
+                            snapshot.requestedQuantity(), steps.get(steps.size() - 1).recipeId()).baseFluids();
                     RecipeChainPlanner.Plan plan = new RecipeChainPlanner.Plan(snapshot.targetItemId(),
                             snapshot.requestedQuantity(), steps, snapshot.baseMaterials(), baseFluids);
                     ProductionRequest request = new ProductionRequest(snapshot.id(), pattern,
@@ -289,14 +318,13 @@ public final class AutoCraftingService extends Service {
     private void scheduleAvailableSteps(ProductionRequest request, List<GameProcess> processes) {
         Set<String> busyMachines = new HashSet<>();
         processes.stream().filter(process -> !process.isTerminal())
-                .forEach(process -> busyMachines.add(process.getMachine().name));
-        request.inFlight.values().stream().map(flight -> request.plan.steps().get(flight.stepIndex()).machineName())
-                .forEach(busyMachines::add);
+                .forEach(process -> busyMachines.add(process.getMachine().id()));
+        Set<Integer> runningSteps = new HashSet<>();
+        request.inFlight.values().forEach(flight -> runningSteps.add(flight.stepIndex()));
         for (int i = 0; i < request.pending.size(); i++) {
             long pending = request.pending.get(i);
-            if (pending == 0) continue;
+            if (pending == 0 || runningSteps.contains(i)) continue;
             RecipeChainPlanner.Step step = request.plan.steps().get(i);
-            if (busyMachines.contains(step.machineName())) continue;
             Recipe recipe = RecipeRegistry.byId().get(step.recipeId());
             Machine machine = findMachine(step.machineName());
             if (recipe == null || machine == null) {
@@ -304,19 +332,37 @@ public final class AutoCraftingService extends Service {
                 request.message = "Missing recipe or machine for step " + step.recipeId();
                 return;
             }
-            long chunk = Math.min(pending,
-                    Math.min(recipe.getMaximumParallel(), machine.getMaxParallel()));
-            recipe.setSelectedMachine(machine);
-            if (!prepareFluidInputs(recipe, machine, chunk)) {
-                request.message = "Waiting for fluid inputs at " + recipe.getId();
+            if (machine != Machines.NONE) {
+                Machine definition = machine.getDefinition();
+                machine = definition.getOwnedInstances().stream()
+                        .filter(candidate -> candidate.isAvailable() && !candidate.isProductionPaused())
+                        .filter(candidate -> candidate.getRepeatRecipeId().isEmpty())
+                        .filter(candidate -> !busyMachines.contains(candidate.id()))
+                        .filter(candidate -> candidate.getEffectiveVoltageTier().ordinal()
+                                >= recipe.getRequiredVoltage().ordinal())
+                        .findFirst().orElse(null);
+                if (machine == null) {
+                    request.message = "Waiting for a free %s for %s. Repeating lines are reserved."
+                            .formatted(definition.displayName(), recipe.displayName());
+                    continue;
+                }
+            } else if (busyMachines.contains(machine.id())) {
+                request.message = "Waiting for the crafting slot";
                 continue;
             }
-            Recipe.Plan available = recipe.getPlan(machine, chunk);
+            long batch = machine == Machines.NONE ? pending : Math.min(pending, PATTERN_MACHINE_BATCH_LIMIT);
+            if (!recipe.fluidInputs().isEmpty()) {
+                int supplyBatch = recipe.getFluidSupplyBatchLimit(machine, batch);
+                prepareFluidInputs(recipe, machine, supplyBatch);
+            }
+            Recipe.Plan available = recipe.getPlan(machine, batch);
             if (!available.craftable()) {
                 request.message = "Waiting at %s: %s".formatted(recipe.getId(), available.reason());
                 continue;
             }
-            GameProcess process = recipe.start(Math.min(pending, available.parallel()));
+            GameProcess process = machine == Machines.NONE
+                    ? recipe.start(Math.min(pending, available.parallel()))
+                    : recipe.startOnMachine(available.machine(), Math.min(pending, available.parallel()));
             if (process == null) {
                 request.message = "Waiting at %s: resources changed before the step started".formatted(recipe.getId());
                 continue;
@@ -325,19 +371,22 @@ public final class AutoCraftingService extends Service {
             request.pending.set(i, pending - runs);
             request.inFlight.put(process.getId(), new InFlight(process.getId(), i, runs));
             request.started = true;
-            busyMachines.add(step.machineName());
-            request.message = "%s: %s x%d".formatted(recipe.getId(), request.targetItemId, runs);
+            busyMachines.add(machine.id());
+            request.message = "%s ×%,d%s".formatted(recipe.displayName(), runs,
+                    pending > runs ? " · %,d crafts queued at this step".formatted(pending - runs) : "");
         }
     }
 
-    private static boolean prepareFluidInputs(Recipe recipe, Machine destination, long craftCount) {
+    private static void prepareFluidInputs(Recipe recipe, Machine destination, long craftCount) {
         for (Map.Entry<Fluid, Long> input : recipe.getFluidIngredients().entrySet()) {
+            if (input.getKey() == Fluids.STEAM
+                    && de.stevee.greggame.domain.machine.SteamSupply.usesDedicatedSteam(destination)) continue;
             long required = Math.multiplyExact(input.getValue(), craftCount);
             var destinationTank = destination.getFluidTank();
             long missing = Math.max(0, required - destinationTank.available(input.getKey()));
             if (missing == 0) continue;
             for (Machine source : MachineRegistry.allInstances()) {
-                if (source == destination || missing == 0) continue;
+                if (source == destination || missing == 0 || !source.getRepeatRecipeId().isEmpty()) continue;
                 missing -= source.getFluidTank().transferTo(destinationTank, input.getKey(), missing);
             }
             if (missing > 0 && isNaturalFluid(input.getKey())) {
@@ -347,9 +396,7 @@ public final class AutoCraftingService extends Service {
                     missing -= collected;
                 }
             }
-            if (missing > 0) return false;
         }
-        return true;
     }
 
     private static boolean isNaturalFluid(Fluid fluid) {
@@ -371,8 +418,8 @@ public final class AutoCraftingService extends Service {
                 request.message = process.getDiagnostic();
             } else if (process.getState() == ProcessState.COMPLETED
                     && request.plan.steps().get(flight.stepIndex()).recipeId()
-                    .equals(request.plan.steps().getLast().recipeId())) {
-                RecipeChainPlanner.Step root = request.plan.steps().getLast();
+                    .equals(request.plan.steps().get(request.plan.steps().size() - 1).recipeId())) {
+                RecipeChainPlanner.Step root = request.plan.steps().get(request.plan.steps().size() - 1);
                 request.completedQuantity = Math.min(request.requestedQuantity, Math.addExact(
                         request.completedQuantity, Math.multiplyExact(root.outputPerCraft(), flight.crafts())));
             }
@@ -387,7 +434,7 @@ public final class AutoCraftingService extends Service {
             request.message = "Target item no longer exists";
             return false;
         }
-        RecipeChainPlanner.Step rootStep = request.plan.steps().getLast();
+        RecipeChainPlanner.Step rootStep = request.plan.steps().get(request.plan.steps().size() - 1);
         long targetQuantity;
         try {
             targetQuantity = Math.multiplyExact(rootStep.craftCount(), rootStep.outputPerCraft());
@@ -412,7 +459,7 @@ public final class AutoCraftingService extends Service {
                 request.message = "Waiting for machine: " + machine.getName();
                 return false;
             }
-            if (machine.getVoltageTier().ordinal() < recipe.getRequiredVoltage().ordinal()) {
+            if (machine.getEffectiveVoltageTier().ordinal() < recipe.getRequiredVoltage().ordinal()) {
                 request.message = "Machine tier too low for " + recipe.getId();
                 return false;
             }
@@ -516,6 +563,26 @@ public final class AutoCraftingService extends Service {
 
         public List<RecipeChainPlanner.Step> getSteps() { return plan.steps(); }
         public List<Long> getPending() { return List.copyOf(pending); }
+
+        public String capacityForecast() {
+            synchronized (GameStateLock.LOCK) {
+                if (status != RequestStatus.RUNNING) return "";
+                var running = ProcessManager.getInstance().getActive().stream()
+                        .filter(process -> inFlight.containsKey(process.getId()))
+                        .filter(process -> process.getState() != ProcessState.STALLED)
+                        .min(Comparator.comparingLong(GameProcess::getRemainingTicks)).orElse(null);
+                if (running == null) return "";
+                InFlight batch = inFlight.get(running.getId());
+                int finalStep = pending.size() - 1;
+                double ticks = running.getRemainingTicks();
+                if (batch.stepIndex() == finalStep && inFlight.size() == 1
+                        && pending.subList(0, finalStep).stream().allMatch(crafts -> crafts == 0)) {
+                    ticks += Math.ceil(pending.get(finalStep) / (double) batch.crafts()) * running.getDurationTicks();
+                    return " · ~%,.1fs to finish at current batch speed".formatted(ticks / GameProcess.TICKS_PER_SECOND);
+                }
+                return " · ~%,.1fs until next batch completes".formatted(ticks / GameProcess.TICKS_PER_SECOND);
+            }
+        }
         public String getCurrentStep() {
             if (!inFlight.isEmpty()) {
                 int index = inFlight.values().iterator().next().stepIndex();

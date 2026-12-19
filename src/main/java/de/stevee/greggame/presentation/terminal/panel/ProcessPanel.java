@@ -1,23 +1,34 @@
 package de.stevee.greggame.presentation.terminal.panel;
 
+import de.stevee.greggame.application.service.PlayerActions;
+import de.stevee.greggame.domain.item.AutoFarming;
+import de.stevee.greggame.domain.item.Item;
+import de.stevee.greggame.domain.crafting.autocrafting.AutomationVisibility;
+
 import de.stevee.greggame.domain.crafting.autocrafting.AutoCraftingService;
 import de.stevee.greggame.domain.crafting.autocrafting.CraftingPattern;
 import de.stevee.greggame.presentation.terminal.render.ProgressPanel;
 import de.stevee.greggame.domain.process.ProcessManager;
 import de.stevee.greggame.domain.process.GameProcess;
 import de.stevee.greggame.domain.process.ProcessState;
+import de.stevee.greggame.domain.process.ProcessGroup;
 import de.stevee.greggame.presentation.terminal.ui.UI;
 import de.stevee.greggame.infrastructure.network.MultiplayerService;
 import de.stevee.greggame.presentation.terminal.component.ProgressList.ProcessRow;
 
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.Comparator;
 
 public class ProcessPanel extends ProgressPanel {
     private final Map<String, ProcessState> observedStates = new HashMap<>();
     private final Map<String, String> observedRemoteProcesses = new HashMap<>();
-    private String lastSnapshot = "";
+    private List<ProcessRow> lastRows = List.of();
     private long lastRefreshNanos;
+    private Item actionFarmItem;
 
     public ProcessPanel(String title) {
         super(title);
@@ -32,7 +43,10 @@ public class ProcessPanel extends ProgressPanel {
         MultiplayerService multiplayer = MultiplayerService.getInstance();
         if (multiplayer.isClient()) {
             var remote = multiplayer.getRemoteProcesses();
-            setRemoteProcesses(remote);
+            updateRows(remote.stream().map(process -> ProcessRow.remote(
+                    process.id(), process.machineId(), process.recipeName(), process.state(),
+                    process.elapsedTicks(), process.durationTicks(), process.parallel(),
+                    process.diagnostic())).toList());
             UI ui = UI.getINSTANCE();
             Map<String, String> currentRemoteProcesses = new HashMap<>();
             for (var process : remote) {
@@ -57,7 +71,7 @@ public class ProcessPanel extends ProgressPanel {
             observedRemoteProcesses.clear();
             observedRemoteProcesses.putAll(currentRemoteProcesses);
             if (remote.isEmpty()) {
-                setStatusMessage("Host activity: no active processes");
+                setStatusMessage("Host activity");
             } else {
                 String summary = remote.stream().limit(3)
                         .map(process -> "%s x%d — %s (%d%%)".formatted(process.recipeName(),
@@ -89,20 +103,42 @@ public class ProcessPanel extends ProgressPanel {
             }
         }
         observedStates.keySet().retainAll(processes.stream().map(GameProcess::getId).collect(java.util.stream.Collectors.toSet()));
-        String snapshot = processes.stream()
-                .map(process -> "%s:%s:%d:%s".formatted(
-                        process.getId(), process.getState(), process.getElapsedTicks(), process.getDiagnostic()))
-                .reduce((left, right) -> left + "|" + right).orElse("");
-        if (!snapshot.equals(lastSnapshot)) {
-            lastSnapshot = snapshot;
-            setProcesses(processes);
+        updateRows(processes.stream().map(ProcessRow::from).toList());
+    }
+
+    private void updateRows(List<ProcessRow> production) {
+        var rows = new ArrayList<ProcessRow>();
+        var groups = new TreeMap<ProcessGroup, List<ProcessRow>>(ProcessGroup.ORDER);
+        AutoFarming.jobs().stream().map(ProcessRow::farming).forEach(row ->
+                groups.computeIfAbsent(ProcessGroup.FARMING, ignored -> new ArrayList<>()).add(row));
+        for (ProcessRow row : production) {
+            groups.computeIfAbsent(row.group(), ignored -> new ArrayList<>()).add(row);
         }
+        groups.forEach((group, jobs) -> {
+            if (groups.size() > 1 || group.kind() != ProcessGroup.Kind.OTHER) {
+                rows.add(ProcessRow.heading(group, jobs.size()));
+            }
+            jobs.sort(Comparator.comparing(job -> job.state().isTerminal()));
+            rows.addAll(jobs);
+        });
+        if (rows.equals(lastRows)) return;
+        lastRows = rows;
+        getList().setRows(rows);
     }
 
     private void updateSelectedActions(ProcessRow selectedRow) {
+        Item farmItem = selectedRow == null || selectedRow.farmingJob() == null
+                ? null : selectedRow.farmingJob().item();
+        if (farmItem != null && actionFarmItem == farmItem) return;
+        actionFarmItem = farmItem;
         getActions().clearItems();
         if (selectedRow == null) {
             getActions().addItem("Select a process", () -> { });
+            return;
+        }
+        if (farmItem != null) {
+            getActions().addItem("Stop auto farming " + selectedRow.recipeName(),
+                    () -> PlayerActions.setAutoFarmActive(farmItem, false));
             return;
         }
         GameProcess localProcess = selectedRow.localProcess();
@@ -136,6 +172,10 @@ public class ProcessPanel extends ProgressPanel {
     }
 
     private void updateAutoCraftingStatus() {
+        if (!AutomationVisibility.isDiscovered()) {
+            setStatusMessage("");
+            return;
+        }
         var requests = AutoCraftingService.getInstance().getRequests();
         var request = requests.stream().filter(candidate ->
                         candidate.getStatus() == AutoCraftingService.RequestStatus.RUNNING

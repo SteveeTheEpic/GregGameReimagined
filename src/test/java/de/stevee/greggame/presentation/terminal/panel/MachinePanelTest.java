@@ -103,7 +103,7 @@ class MachinePanelTest {
             assertTrue(findMachineRow(panel, "LV Macerator (1)") >= 0,
                     "Machine types are the default view");
             panel.openGroups();
-            assertEquals(-1, findMachineRow(panel, group), "Empty groups should stay hidden");
+            assertTrue(findMachineRow(panel, group + " (0)") >= 0, "Empty groups can be opened and managed");
             MachineGroups.assign(instance.id(), group);
             panel.refresh();
             int groupRow = findMachineRow(panel, group);

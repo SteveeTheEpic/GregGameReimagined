@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.material;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import lombok.Getter;
 
 import java.util.Arrays;
@@ -60,7 +62,7 @@ public class Material {
     public Material addFlags(FLAGS... flags) {
         ensureMutable();
         if (flags == null) throw new IllegalArgumentException("Material flags are required");
-        this.flags.addAll(Arrays.stream(flags).toList());
+        this.flags.addAll(Arrays.stream(flags).collect(toReadOnlyList()));
         return this;
     }
 

@@ -1,16 +1,25 @@
 package de.stevee.greggame.infrastructure.network;
 
+import de.stevee.greggame.application.service.PlayerActions;
+
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.crafting.CraftMultiplier;
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.fluid.Fluid;
 import de.stevee.greggame.domain.fluid.FluidRegistry;
+import de.stevee.greggame.domain.item.AutoFarming;
+import de.stevee.greggame.domain.machine.PassiveProcessing;
+import de.stevee.greggame.domain.machine.NanochipComplex;
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.item.ItemRegistry;
 import de.stevee.greggame.domain.item.Items;
 import de.stevee.greggame.domain.machine.HeatingCoil;
 import de.stevee.greggame.domain.machine.Machine;
 import de.stevee.greggame.domain.machine.MachineRegistry;
+import de.stevee.greggame.domain.machine.ItemLogistics;
+import de.stevee.greggame.domain.machine.SteamSupply;
 import de.stevee.greggame.domain.machine.module.Module;
 import de.stevee.greggame.domain.machine.module.Modules;
 import de.stevee.greggame.domain.machine.structure.MachinePart;
@@ -18,6 +27,7 @@ import de.stevee.greggame.domain.energy.Energy;
 import de.stevee.greggame.domain.process.GameProcess;
 import de.stevee.greggame.domain.process.ProcessManager;
 import de.stevee.greggame.domain.process.ProcessState;
+import de.stevee.greggame.domain.quest.QuestService;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.domain.state.GameStateLock;
 import de.stevee.greggame.domain.crafting.autocrafting.AutoCraftingService;
@@ -33,6 +43,8 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -60,7 +72,8 @@ import java.util.UUID;
  */
 public final class MultiplayerService implements AutoCloseable {
     private static final int HANDSHAKE_MAGIC = 0x4752474D;
-    private static final int PROTOCOL_VERSION = 5;
+    private static final int PROTOCOL_VERSION = 12;
+    private static final long MAXIMUM_CRAFT_REQUEST = 0;
     private static final int MAX_COMMAND_BYTES = 4 * 1024;
     private static final int MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
     private static final int MAX_PEERS = 16;
@@ -77,6 +90,9 @@ public final class MultiplayerService implements AutoCloseable {
     private static final byte CLOCK_PONG_MESSAGE = 11;
     private static final byte CRAFT_BATCH_MESSAGE = 12;
     private static final byte FARM_BATCH_MESSAGE = 13;
+    private static final byte PINNED_ITEM_MESSAGE = 14;
+    private static final byte QUEST_REWARD_MESSAGE = 15;
+    private static final byte AUTO_FARM_MESSAGE = 16;
     private static final int MAX_CRAFT_BATCH_SIZE = 32;
     private static final int MAX_FARM_BATCH_SIZE = 32;
     private static final int MAX_FARM_BATCH_QUANTITY = 10_000;
@@ -130,8 +146,6 @@ public final class MultiplayerService implements AutoCloseable {
 
     public boolean isHost() { return mode == Mode.HOST; }
     public boolean isClient() { return mode == Mode.CLIENT; }
-    public boolean isConnected() { return mode == Mode.CLIENT || mode == Mode.HOST; }
-    public int getPeerCount() { return peers.size(); }
 
     public List<RemoteProcess> getRemoteProcesses() {
         long now = System.nanoTime();
@@ -150,7 +164,7 @@ public final class MultiplayerService implements AutoCloseable {
             long predicted = Math.min(process.durationTicks(),
                     anchor.elapsedTicks() + Math.max(0, now - anchor.localAnchorNanos()) / TICK_NANOS);
             return withElapsed(process, predicted);
-        }).toList();
+        }).collect(toReadOnlyList());
     }
     public Map<String, String> getPendingCraftRequests() {
         Map<String, String> names = new java.util.HashMap<>();
@@ -167,6 +181,32 @@ public final class MultiplayerService implements AutoCloseable {
             case CONNECTING -> "Connecting...";
             case CLIENT -> "Connected to host";
         };
+    }
+
+    public List<String> getHostEndpoints() {
+        int port = hostPort;
+        if (!isHost() || port < 1) return List.of();
+        var addresses = new java.util.LinkedHashSet<String>();
+        try {
+            var interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                var network = interfaces.nextElement();
+                if (!network.isUp() || network.isLoopback()) continue;
+                var entries = network.getInetAddresses();
+                while (entries.hasMoreElements()) {
+                    var address = entries.nextElement();
+                    if (address.isLoopbackAddress() || address.isAnyLocalAddress()
+                            || address.isLinkLocalAddress() || address.isMulticastAddress()) continue;
+                    String ip = address.getHostAddress();
+                    addresses.add(address instanceof java.net.Inet6Address ? "[" + ip + "]:" + port : ip + ":" + port);
+                }
+            }
+        } catch (SocketException ignored) {
+            // Keep any addresses found before an interface disappeared.
+        }
+        return addresses.stream().sorted(java.util.Comparator
+                .comparing((String endpoint) -> endpoint.startsWith("["))
+                .thenComparing(java.util.Comparator.naturalOrder())).collect(toReadOnlyList());
     }
 
     private void flushFarmBatch(PeerConnection expectedConnection) {
@@ -240,12 +280,13 @@ public final class MultiplayerService implements AutoCloseable {
         if (mode != Mode.LOCAL) throw new IllegalStateException("Leave the current multiplayer session first");
         ContentBootstrap.initialize();
         synchronized (GameStateLock.LOCK) {
-            if (!de.stevee.greggame.domain.process.ProcessManager.getInstance().getActive().isEmpty()) {
+            if (PassiveProcessing.hasManualProcesses()) {
                 throw new IllegalStateException("Finish or cancel local processes before joining a shared world");
             }
+            mode = Mode.CONNECTING;
+            PassiveProcessing.cancelRunningBatches();
         }
         long generation = sessionGeneration.incrementAndGet();
-        mode = Mode.CONNECTING;
         workers.execute(() -> connectToHost(host.trim(), port, generation));
     }
 
@@ -281,27 +322,37 @@ public final class MultiplayerService implements AutoCloseable {
     }
 
     public boolean requestCraft(Recipe recipe, long multiplier) {
+        if (multiplier < 1) {
+            throw new IllegalArgumentException("Craft quantity must be from 1 to " + CraftMultiplier.MAXIMUM);
+        }
+        return queueCraft(recipe, multiplier);
+    }
+
+    public boolean requestCraftMaximum(Recipe recipe) {
+        return queueCraft(recipe, MAXIMUM_CRAFT_REQUEST);
+    }
+
+    private boolean queueCraft(Recipe recipe, long multiplier) {
         Objects.requireNonNull(recipe, "Recipe is required");
         if (mode == Mode.CONNECTING) {
             notifications.add("Wait for the host connection before requesting a craft");
             return true;
         }
         if (mode != Mode.CLIENT) return false;
-        if (multiplier < 1) {
-            throw new IllegalArgumentException("Craft quantity must be from 1 to " + CraftMultiplier.MAXIMUM);
-        }
         PeerConnection connection = serverConnection;
         if (connection == null || connection.isClosed()) {
             notifications.add("Craft request failed: multiplayer host is disconnected");
             return true;
         }
         String requestId = UUID.randomUUID().toString();
-        Recipe.Plan plan = recipe.getPlan(multiplier);
+        boolean maximum = multiplier == MAXIMUM_CRAFT_REQUEST;
+        Recipe.Plan plan = maximum ? recipe.getPlan() : recipe.getPlan(multiplier);
+        long previewQuantity = maximum ? Math.max(1, plan.parallel()) : multiplier;
         String machineId = plan.machine() == null ? recipe.getRequiredMachine().id() : plan.machine().id();
         long durationTicks = plan.durationTicks() > 0 ? plan.durationTicks()
                 : Math.max(1, recipe.getCraftDurationTicks());
         long nowNanos = System.nanoTime();
-        pendingCraftRequests.put(requestId, new PendingCraft(recipe.displayName(), machineId, multiplier,
+        pendingCraftRequests.put(requestId, new PendingCraft(recipe.displayName(), machineId, previewQuantity,
                 durationTicks, nowNanos, System.currentTimeMillis()));
         QueuedCraft queued = new QueuedCraft(requestId, recipe.getId(), multiplier);
         synchronized (craftBatchLock) {
@@ -357,6 +408,18 @@ public final class MultiplayerService implements AutoCloseable {
         }, "machine action");
     }
 
+    public boolean requestAutoFarm(Item item, boolean active) {
+        if (mode == Mode.CONNECTING) {
+            notifications.add("Wait for the host connection before changing auto farming");
+            return true;
+        }
+        if (mode != Mode.CLIENT) return false;
+        return sendRemoteRequest(AUTO_FARM_MESSAGE, output -> {
+            output.writeUTF(item.id());
+            output.writeBoolean(active);
+        }, "auto farming selection");
+    }
+
     public boolean requestAutoCraft(AutoCraftAction action, String patternId,
                                     String name, String recipeId, long quantity) {
         Objects.requireNonNull(action, "Auto-crafting action is required");
@@ -382,7 +445,31 @@ public final class MultiplayerService implements AutoCloseable {
                 "cancel process");
     }
 
+    public void reportPinnedItem(Item item) {
+        if (mode == Mode.CLIENT) {
+            sendRemoteRequest(PINNED_ITEM_MESSAGE, output -> output.writeUTF(item.id()), "pin credit");
+        }
+    }
+
+    public boolean requestQuestReward(String questId) {
+        if (mode == Mode.CONNECTING) {
+            notifications.add("Wait for the host connection before claiming quest rewards");
+            return true;
+        }
+        if (mode != Mode.CLIENT) return false;
+        return sendRemoteRequest(QUEST_REWARD_MESSAGE, output -> output.writeUTF(questId), "quest reward claim");
+    }
+
     public String pollNotification() { return notifications.poll(); }
+
+    public String pollNotification(boolean showFarmingSuccess) {
+        String notice;
+        do {
+            notice = pollNotification();
+        } while (!showFarmingSuccess && notice != null && notice.startsWith("Gathered ")
+                && !notice.endsWith(" (inventory full)"));
+        return notice;
+    }
 
     public int processHostCommands() {
         if (mode != Mode.HOST) return 0;
@@ -486,7 +573,8 @@ public final class MultiplayerService implements AutoCloseable {
                 if (frame.type() != CRAFT_MESSAGE && frame.type() != CRAFT_BATCH_MESSAGE && frame.type() != FARM_MESSAGE
                         && frame.type() != FARM_BATCH_MESSAGE
                         && frame.type() != MACHINE_MESSAGE && frame.type() != AUTOCRAFT_MESSAGE
-                        && frame.type() != CANCEL_PROCESS_MESSAGE) {
+                        && frame.type() != CANCEL_PROCESS_MESSAGE && frame.type() != PINNED_ITEM_MESSAGE
+                        && frame.type() != QUEST_REWARD_MESSAGE && frame.type() != AUTO_FARM_MESSAGE) {
                     throw new IOException("Unsupported client message");
                 }
                 if (!pendingCommands.offer(new PendingCommand(frame.type(), frame.payload(), peer))) {
@@ -552,6 +640,21 @@ public final class MultiplayerService implements AutoCloseable {
                 String processId = command.readUTF();
                 requireNoTrailingData(command, "cancel-process request");
                 handleCancelProcess(pending.peer(), processId);
+            } else if (pending.type() == PINNED_ITEM_MESSAGE) {
+                String itemId = command.readUTF();
+                requireNoTrailingData(command, "pin credit");
+                if (ItemRegistry.get(itemId) == null) throw new IllegalArgumentException("Unknown inventory item");
+                QuestService.getInstance().recordItemPinned(itemId);
+            } else if (pending.type() == QUEST_REWARD_MESSAGE) {
+                String questId = command.readUTF();
+                requireNoTrailingData(command, "quest reward claim");
+                boolean claimed = QuestService.getInstance().claimReward(questId);
+                sendResult(pending.peer(), claimed ? "Quest rewards claimed" : "Quest rewards already claimed");
+            } else if (pending.type() == AUTO_FARM_MESSAGE) {
+                String itemId = command.readUTF();
+                boolean active = command.readBoolean();
+                requireNoTrailingData(command, "auto farming selection");
+                AutoFarming.setActive(ItemRegistry.get(itemId), active);
             }
         }
     }
@@ -565,16 +668,22 @@ public final class MultiplayerService implements AutoCloseable {
             if (requestId.isBlank() || requestId.length() > 64) {
                 throw new IllegalArgumentException("Invalid craft request identifier");
             }
-            if (multiplier < 1) {
+            if (multiplier < MAXIMUM_CRAFT_REQUEST) {
                 throw new IllegalArgumentException("Craft quantity is outside the supported range");
             }
             Recipe recipe = RecipeRegistry.get(recipeId);
             if (recipe == null) throw new IllegalArgumentException("Unknown recipe");
-            Recipe.Plan plan = recipe.getPlan(multiplier);
-            if (!plan.craftable() || plan.parallel() != multiplier) {
-                throw new IllegalStateException("Recipe is not currently craftable");
+            GameProcess process;
+            synchronized (GameStateLock.LOCK) {
+                boolean maximum = multiplier == MAXIMUM_CRAFT_REQUEST;
+                Recipe.Plan plan = maximum ? recipe.getPlan() : recipe.getPlan(multiplier);
+                if (!plan.craftable()) throw new IllegalStateException(plan.reason());
+                if (!maximum && plan.parallel() != multiplier) {
+                    throw new IllegalStateException("Maximum is ×%,d. %s"
+                            .formatted(plan.parallel(), plan.limitingCondition()));
+                }
+                process = maximum ? recipe.start(CraftMultiplier.MAXIMUM) : recipe.startWithMultiplier(multiplier);
             }
-            GameProcess process = recipe.startWithMultiplier(multiplier);
             if (process == null) throw new IllegalStateException("Recipe could not be started");
             broadcastProcessEvent(process);
             sendCraftResult(peer, requestId, true, "", process);
@@ -643,7 +752,56 @@ public final class MultiplayerService implements AutoCloseable {
                             throw new IllegalStateException("No available fluid or destination capacity");
                         }
                     }
-                    case SET_HATCH_TIER -> machine.setEnergyHatchTier(Energy.VF.valueOf(argument));
+                    case SET_PRODUCTION_PAUSED -> {
+                        if (amount != 0 && amount != 1) throw new IllegalArgumentException("Invalid pause setting");
+                        machine.setProductionPaused(amount == 1);
+                    }
+                    case SET_FLUID_LOGISTICS -> {
+                        if (amount != 0 && amount != 1) throw new IllegalArgumentException("Invalid fluid logistics setting");
+                        machine.setFluidLogisticsEnabled(amount == 1);
+                    }
+                    case SET_ITEM_LOGISTICS -> {
+                        if (amount != 0 && amount != 1) throw new IllegalArgumentException("Invalid item logistics setting");
+                        machine.setItemLogisticsEnabled(amount == 1);
+                    }
+                    case SET_ITEM_INPUT_LINK, SET_ITEM_OUTPUT_LINK -> {
+                        Item item = ItemRegistry.get(argument);
+                        if (item == null || amount < 0 || amount > ItemLogistics.MAX_RATE_PER_TICK) {
+                            throw new IllegalArgumentException("Invalid item transport link");
+                        }
+                        if (action == MachineAction.SET_ITEM_INPUT_LINK) {
+                            ItemLogistics.configure(secondary, machine.id(), item, Math.toIntExact(amount));
+                        } else {
+                            ItemLogistics.configure(machine.id(), secondary, item, Math.toIntExact(amount));
+                        }
+                    }
+                    case SET_STEAM_SOURCE -> {
+                        Machine source = MachineRegistry.instanceById(argument);
+                        if (!argument.isEmpty() && source == null) throw new IllegalArgumentException("Steam boiler is missing");
+                        SteamSupply.connect(machine, source);
+                    }
+                    case SET_REPEAT_RECIPE -> {
+                        Recipe recipe = argument.isEmpty() ? null : RecipeRegistry.get(argument);
+                        if (!argument.isEmpty() && recipe == null) throw new IllegalArgumentException("Unknown repeat recipe");
+                        PassiveProcessing.configure(machine, recipe);
+                    }
+                    case NANOCHIP_CONTROL -> machine.nanochip().command(
+                            NanochipComplex.Command.valueOf(argument), secondary, Math.toIntExact(amount));
+                    case RUN_RECIPE, RUN_RECIPE_EXACT -> {
+                        Recipe recipe = RecipeRegistry.get(argument);
+                        if (recipe == null || amount < 1) throw new IllegalArgumentException("Invalid machine recipe");
+                        GameProcess started = action == MachineAction.RUN_RECIPE_EXACT
+                                ? recipe.startOnMachineExactly(machine, amount) : recipe.startOnMachine(machine, amount);
+                        if (started == null) {
+                            throw new IllegalStateException("Could not reserve recipe inputs or outputs");
+                        }
+                    }
+                    case SET_HATCH_TIER -> de.stevee.greggame.application.service.MultiblockUpgrades.apply(machine,
+                            de.stevee.greggame.application.service.MultiblockUpgrades.Kind.HATCH,
+                            Energy.VF.valueOf(argument).ordinal());
+                    case INSTALL_MULTIBLOCK_UPGRADE -> de.stevee.greggame.application.service.MultiblockUpgrades.apply(
+                            machine, de.stevee.greggame.application.service.MultiblockUpgrades.Kind.valueOf(argument),
+                            Math.toIntExact(amount));
                     case RENAME -> {
                         if (amount != 0 || !secondary.isEmpty()) {
                             throw new IllegalArgumentException("Invalid machine rename request");
@@ -669,6 +827,7 @@ public final class MultiplayerService implements AutoCloseable {
                         }
                         machine.setCasing(argument, (int) amount);
                     }
+                    case CONFIGURE_STANDARD -> PlayerActions.applyStandardAssembly(machine);
                     case ASSEMBLE_EXAMPLE -> {
                         if (!machine.isMultiblock()
                                 || !machine.getAssembly().getDefinition().id().equals("Industrial Assembler")) {
@@ -830,7 +989,8 @@ public final class MultiplayerService implements AutoCloseable {
             String requestId = input.readUTF();
             String recipeId = input.readUTF();
             long multiplier = input.readLong();
-            if (requestId.isBlank() || requestId.length() > 64 || recipeId.isBlank() || multiplier < 1) {
+            if (requestId.isBlank() || requestId.length() > 64 || recipeId.isBlank()
+                    || multiplier < MAXIMUM_CRAFT_REQUEST) {
                 throw new IOException("Invalid craft request in batch");
             }
             batch.add(new CraftCommand(requestId, recipeId, multiplier));
@@ -1236,7 +1396,6 @@ public final class MultiplayerService implements AutoCloseable {
         } catch (IOException exception) {
             notifications.add("Could not send " + action + ": " + safeMessage(exception));
             connection.close();
-            return false;
         }
         return true;
     }
@@ -1323,7 +1482,10 @@ public final class MultiplayerService implements AutoCloseable {
     public enum Mode { LOCAL, HOST, CONNECTING, CLIENT }
     public enum MachineAction {
         COLLECT_FLUID, TRANSFER_FLUID, SET_HATCH_TIER, SET_PART_COUNT, VALIDATE_ASSEMBLY,
-        CLEAR_ASSEMBLY, SET_CASING, ASSEMBLE_EXAMPLE, UPGRADE_COIL, INSTALL_MODULE, REMOVE_MODULE, RENAME
+        CLEAR_ASSEMBLY, SET_CASING, ASSEMBLE_EXAMPLE, UPGRADE_COIL, INSTALL_MODULE, REMOVE_MODULE, RENAME, RUN_RECIPE_EXACT,
+        RUN_RECIPE, SET_PRODUCTION_PAUSED, SET_REPEAT_RECIPE, NANOCHIP_CONTROL,
+        CONFIGURE_STANDARD, INSTALL_MULTIBLOCK_UPGRADE, SET_FLUID_LOGISTICS, SET_STEAM_SOURCE,
+        SET_ITEM_LOGISTICS, SET_ITEM_INPUT_LINK, SET_ITEM_OUTPUT_LINK
     }
     public enum AutoCraftAction { CREATE, CONFIGURE, RENAME, COPY, REQUEST }
     private record Frame(byte type, byte[] payload) { }

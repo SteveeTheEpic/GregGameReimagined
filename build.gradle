@@ -17,9 +17,6 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     compileOnly("org.projectlombok:lombok:1.18.48")
     annotationProcessor("org.projectlombok:lombok:1.18.48")
-
-    testCompileOnly("org.projectlombok:lombok:1.18.48")
-    testAnnotationProcessor("org.projectlombok:lombok:1.18.48")
 }
 
 application {
@@ -29,6 +26,7 @@ application {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    options.release = 21
 }
 
 tasks.withType(ProcessResources).configureEach {
@@ -55,4 +53,15 @@ tasks.named('jar', Jar) {
 
 test {
     useJUnitPlatform()
+    timeout = java.time.Duration.ofMinutes(2)
+    addTestListener(new TestListener() {
+        void beforeSuite(TestDescriptor suite) {
+            if (suite.className) logger.lifecycle("Testing ${suite.className}")
+        }
+        void afterSuite(TestDescriptor suite, TestResult result) {}
+        void beforeTest(TestDescriptor test) {}
+        void afterTest(TestDescriptor test, TestResult result) {}
+    })
 }
+
+apply from: 'android/build.gradle'

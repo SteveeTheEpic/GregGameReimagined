@@ -7,6 +7,8 @@ import de.stevee.greggame.domain.item.Items;
 import de.stevee.greggame.domain.machine.Machines;
 import de.stevee.greggame.domain.material.Material;
 import de.stevee.greggame.domain.material.Materials;
+import de.stevee.greggame.domain.progression.Progression;
+import de.stevee.greggame.domain.progression.Progression.Tier;
 import de.stevee.greggame.domain.quest.QuestTestState;
 import de.stevee.greggame.domain.process.GameProcess;
 import de.stevee.greggame.domain.process.ProcessManager;
@@ -16,6 +18,7 @@ import de.stevee.greggame.domain.quest.QuestService;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -23,6 +26,33 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IndustrialProductionTest {
+    @Test
+    void endgamePartsAndTheirAlternateRecipesPreserveMetalCostsInFoundryStock() {
+        var progression = Progression.getInstance();
+        var packing = RecipeRegistry.get(Items.FOUNDRY_STOCK.id());
+        assertEquals(Map.of(Items.IRON_INGOT, 5_000, Items.COPPER_INGOT, 1_250), packing.itemInputs());
+        assertEquals(Map.of(Items.FOUNDRY_STOCK, 1), packing.itemOutputs());
+        assertTrue(packing.fluidInputs().isEmpty());
+        assertSame(Items.FOUNDRY_STOCK, Items.find("Iron-Copper Nanite Swarm"));
+        assertSame(Items.SILICON_WAFER_SINGULARITY, Items.find("Phase-Locked Silicon Nanites"));
+        assertSame(Items.COPPER_WIRE_SINGULARITY, Items.find("Self-Winding Copper Nanites"));
+        for (Tier tier : List.of(Tier.UEV, Tier.UIV, Tier.UMV, Tier.UXV, Tier.OpV, Tier.MAX)) {
+            var products = Set.of(progression.casing(tier), progression.circuit(tier), Items.omnitool(tier),
+                    Machines.GENERATORS.get(tier), Machines.ENERGY_STORAGE.get(tier), progression.stationFor(tier));
+            for (var product : products) {
+                var recipes = RecipeRegistry.all().stream()
+                        .filter(recipe -> recipe.itemOutputs().containsKey(product)).toList();
+                assertFalse(recipes.isEmpty(), product.id());
+                for (var recipe : recipes) {
+                    int stock = recipe.itemInputs().getOrDefault(Items.FOUNDRY_STOCK, 0);
+                    assertEquals(tier.bulkIronPerBatch(), stock * packing.itemInputs().get(Items.IRON_INGOT), recipe.id());
+                    assertEquals(tier.bulkCopperPerBatch(), stock * packing.itemInputs().get(Items.COPPER_INGOT), recipe.id());
+                }
+            }
+        }
+        assertFalse(RecipeRegistry.get("Good Circuit").itemInputs().containsKey(Items.FOUNDRY_STOCK));
+    }
+
     @Test
     void catalogReportsReachableRoutesForEveryRegisteredItemAndFluid() {
         ContentBootstrap.initialize();

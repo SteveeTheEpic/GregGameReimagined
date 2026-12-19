@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.machine.structure;
 
+import de.stevee.greggame.domain.machine.HeatingCoil;
+
 import java.util.*;
 
 /** Declarative component and ability requirements for a logical TUI multiblock assembly. */
@@ -33,6 +35,25 @@ public final class StructureDefinition {
     public Set<MachineAbility> requiredAbilities() { return requiredAbilities; }
     public String requiredCasing() { return requiredCasing; }
     public int requiredCasingCount() { return requiredCasingCount; }
+    public Set<MachinePart> allowedParts() { return allowedParts; }
+    public Map<MachinePart, Integer> minimumCounts() { return minimumCounts; }
+
+    public Map<MachinePart, Integer> standardParts(boolean heatingCoilsInstalled) {
+        var parts = new EnumMap<MachinePart, Integer>(MachinePart.class);
+        if (heatingCoilsInstalled) parts.put(MachinePart.HEATING_COIL, HeatingCoil.BLOCKS_PER_SET);
+        minimumCounts.forEach((part, count) -> {
+            if (part != MachinePart.HEATING_COIL && count > 0) parts.put(part, count);
+        });
+        for (MachinePart part : allowedParts) {
+            if (part.ability().filter(requiredAbilities::contains).isPresent()
+                    && maximumCount(part) > 0) parts.putIfAbsent(part, 1);
+        }
+        return parts;
+    }
+
+    public int maximumCount(MachinePart part) {
+        return allowedParts.contains(part) ? Math.min(maximumParts, maximumCounts.getOrDefault(part, maximumParts)) : 0;
+    }
 
     public FormationResult validate(Map<MachinePart, Integer> parts, int tier) {
         return validate(parts, tier, null, 0);

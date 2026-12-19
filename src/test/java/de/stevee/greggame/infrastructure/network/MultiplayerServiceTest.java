@@ -2,7 +2,11 @@ package de.stevee.greggame.infrastructure.network;
 
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.inventory.InventoryPins;
+import de.stevee.greggame.domain.item.AutoFarming;
 import de.stevee.greggame.domain.item.Items;
+import de.stevee.greggame.domain.process.ProcessManager;
+import de.stevee.greggame.domain.quest.QuestService;
+import de.stevee.greggame.domain.quest.StoryArchive;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 import de.stevee.greggame.infrastructure.persistence.SaveService;
 import de.stevee.greggame.application.service.TutorialService;
@@ -14,6 +18,7 @@ import java.io.DataOutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -21,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MultiplayerServiceTest {
     private static final int HANDSHAKE_MAGIC = 0x4752474D;
+    private static final int PROTOCOL_VERSION = 12;
 
     @Test
     void networkSnapshotSharesWorldStateButPreservesClientUiPreferences() throws Exception {
@@ -28,21 +34,27 @@ class MultiplayerServiceTest {
         SaveService saves = SaveService.getInstance();
         int originalWood = Items.Wood.getQuantity();
         var originalPins = InventoryPins.snapshot();
+        var originalAutoFarm = AutoFarming.snapshot();
         int originalTutorialStep = TutorialService.getInstance().getCurrentStep();
         boolean originalTutorialComplete = TutorialService.getInstance().isCompleted();
         int sharedWood = originalWood < Items.Wood.getCapacity() ? originalWood + 1 : originalWood - 1;
         try {
             Items.Wood.restoreQuantity(sharedWood);
+            var jobs = Map.of(Items.Wood, 2, Items.Sand, 4);
+            AutoFarming.restore(jobs);
             byte[] snapshot = saves.exportNetworkSnapshot();
+            AutoFarming.restore(Map.of());
             Items.Wood.restoreQuantity(originalWood);
             InventoryPins.restore(java.util.List.of(Items.Planks.id()));
 
             saves.applyNetworkSnapshot(snapshot);
 
             assertEquals(sharedWood, Items.Wood.getQuantity());
+            assertEquals(jobs, AutoFarming.snapshot());
             assertEquals(java.util.List.of(Items.Planks.id()), InventoryPins.snapshot());
         } finally {
             Items.Wood.restoreQuantity(originalWood);
+            AutoFarming.restore(originalAutoFarm);
             InventoryPins.restore(originalPins);
             TutorialService.getInstance().restoreSequence(originalTutorialStep, originalTutorialComplete);
         }
@@ -59,7 +71,7 @@ class MultiplayerServiceTest {
             DataInputStream input = new DataInputStream(socket.getInputStream());
             DataOutputStream output = new DataOutputStream(socket.getOutputStream());
             output.writeInt(HANDSHAKE_MAGIC);
-            output.writeInt(5);
+            output.writeInt(PROTOCOL_VERSION);
             output.writeUTF(MultiplayerService.contentFingerprint());
             output.flush();
             boolean accepted = input.readBoolean();
@@ -67,7 +79,27 @@ class MultiplayerServiceTest {
             assertTrue(accepted, rejectionReason);
             assertEquals(1, readFrame(input).type(), "Host sends a world snapshot before accepting commands");
 
+            int toolQuantity = Items.Omnitool.getQuantity();
+            var originalJobs = AutoFarming.snapshot();
+            try {
+                AutoFarming.restore(Map.of());
+                Items.Omnitool.restoreQuantity(1);
+                sendFarmJob(output, Items.Wood.id(), true);
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not start wood farming");
+                sendFarmJob(output, Items.Sand.id(), true);
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not start sand farming");
+                assertEquals(Map.of(Items.Wood, 0, Items.Sand, 0), AutoFarming.snapshot());
+                sendFarmJob(output, Items.Wood.id(), false);
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not stop wood farming");
+                assertEquals(Map.of(Items.Sand, 0), AutoFarming.snapshot());
+            } finally {
+                Items.Omnitool.restoreQuantity(toolQuantity);
+                AutoFarming.restore(originalJobs);
+            }
+
             var recipe = RecipeRegistry.all().iterator().next();
+            var processes = ProcessManager.getInstance();
+            var originalProcesses = processes.getActive();
             ByteArrayOutputStream commandBytes = new ByteArrayOutputStream();
             try (DataOutputStream command = new DataOutputStream(commandBytes)) {
                 command.writeUTF("test-craft-request");
@@ -87,6 +119,8 @@ class MultiplayerServiceTest {
                 result.readBoolean();
                 result.readUTF();
             }
+            processes.getActive().stream().filter(process -> !originalProcesses.contains(process))
+                    .forEach(processes::cancel);
             ByteArrayOutputStream batchBytes = new ByteArrayOutputStream();
             try (DataOutputStream batch = new DataOutputStream(batchBytes)) {
                 batch.writeInt(2);
@@ -111,10 +145,75 @@ class MultiplayerServiceTest {
                 }
             }
             assertEquals(java.util.Set.of("batch-request-1", "batch-request-2"), rejectedBatchIds);
+
+            var quests = QuestService.getInstance();
+            var previousProgress = quests.snapshot();
+            var previousPins = InventoryPins.snapshot();
+            int planks = Items.Planks.getQuantity();
+            int coal = Items.Coal.getQuantity();
+            int wood = Items.Wood.getQuantity();
+            try {
+                quests.restore(QuestService.ProgressSnapshot.empty());
+                var pinBytes = new ByteArrayOutputStream();
+                try (var pin = new DataOutputStream(pinBytes)) {
+                    pin.writeUTF(Items.Wood.id());
+                }
+                writeFrame(output, (byte) 14, pinBytes.toByteArray());
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not receive guest pin credit");
+                assertEquals(1, quests.getProgress("side.pin-item", 0));
+                assertEquals(previousPins, InventoryPins.snapshot(), "Guest pinning should preserve the host's inventory order");
+
+                Items.Planks.restoreQuantity(0);
+                Items.Coal.restoreQuantity(0);
+                quests.recordItemProduced(Items.Wood.id(), 5);
+                var claimBytes = new ByteArrayOutputStream();
+                try (var claim = new DataOutputStream(claimBytes)) {
+                    claim.writeUTF("main.starter-wood");
+                }
+                writeFrame(output, (byte) 15, claimBytes.toByteArray());
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not receive reward claim");
+                writeFrame(output, (byte) 15, claimBytes.toByteArray());
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not receive repeated claim");
+                assertEquals(QuestService.RewardStatus.CLAIMED, quests.getRewardStatus("main.starter-wood"));
+                assertEquals("last-shift", StoryArchive.claimedReward("main.starter-wood").id());
+                assertEquals(1, StoryArchive.available().size(), "Repeated requests grant the shared chapter only once");
+                assertEquals(0, Items.Planks.getQuantity());
+                assertEquals(0, Items.Coal.getQuantity());
+
+                Items.Wood.restoreQuantity(3);
+                var maxBytes = new ByteArrayOutputStream();
+                try (var max = new DataOutputStream(maxBytes)) {
+                    max.writeInt(1);
+                    max.writeUTF("maximum-craft");
+                    max.writeUTF("Planks");
+                    max.writeLong(0);
+                }
+                writeFrame(output, (byte) 12, maxBytes.toByteArray());
+                await(() -> multiplayer.processHostCommands() > 0, "Host did not receive the maximum request");
+                var started = processes.getActive().stream().filter(process -> !originalProcesses.contains(process))
+                        .findFirst().orElseThrow();
+                assertEquals(3, started.getParallel(), "The host must compute the maximum from its current stock");
+            } finally {
+                processes.getActive().stream().filter(process -> !originalProcesses.contains(process))
+                        .forEach(processes::cancel);
+                Items.Wood.restoreQuantity(wood);
+                Items.Planks.restoreQuantity(planks);
+                Items.Coal.restoreQuantity(coal);
+                quests.restore(previousProgress);
+            }
         } finally {
             multiplayer.leave();
         }
         assertEquals(MultiplayerService.Mode.LOCAL, multiplayer.getMode());
+    }
+
+    private static void sendFarmJob(DataOutputStream output, String itemId, boolean active) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        try (var command = new DataOutputStream(bytes)) {
+            command.writeUTF(itemId);
+            command.writeBoolean(active);
+        }
+        writeFrame(output, (byte) 16, bytes.toByteArray());
     }
 
     @Test
@@ -159,7 +258,7 @@ class MultiplayerServiceTest {
                     processPanel.getList().getItemAt(0).recipeName());
             var recipe = RecipeRegistry.all().iterator().next();
             assertTrue(multiplayer.requestCraft(recipe, 1));
-            assertTrue(multiplayer.requestCraft(recipe, 2));
+            assertTrue(multiplayer.requestCraftMaximum(recipe));
             assertEquals(2, multiplayer.getPendingCraftRequests().size());
             assertEquals(2, multiplayer.getRemoteProcesses().stream()
                     .filter(MultiplayerService.RemoteProcess::isPendingConfirmation).count());
@@ -190,6 +289,11 @@ class MultiplayerServiceTest {
             for (int i = 0; i < 200; i++) assertTrue(multiplayer.requestFarm(Items.Wood));
             assertTrue(farmBatchReceived.await(8, TimeUnit.SECONDS),
                     "Rapid gather input should be sent as a batch");
+            await(() -> {
+                String notice = multiplayer.pollNotification(false);
+                assertNotEquals("Gathered Wood x200", notice, "Farming success should be silent when disabled");
+                return "Gathered Wood x1 (inventory full)".equals(notice);
+            }, "The client should still report partial results caused by a full inventory");
             assertEquals(MultiplayerService.Mode.CLIENT, multiplayer.getMode(),
                     "Gathering quickly must not disconnect the client");
             assertEquals(woodAtJoin, Items.Wood.getQuantity(),
@@ -207,7 +311,7 @@ class MultiplayerServiceTest {
             DataInputStream input = new DataInputStream(socket.getInputStream());
             DataOutputStream output = new DataOutputStream(socket.getOutputStream());
             assertEquals(HANDSHAKE_MAGIC, input.readInt());
-            assertEquals(5, input.readInt());
+            assertEquals(PROTOCOL_VERSION, input.readInt());
             assertFalse(input.readUTF().isBlank());
             output.writeBoolean(true);
             output.writeUTF("");
@@ -261,7 +365,7 @@ class MultiplayerServiceTest {
                 for (int i = 0; i < count; i++) {
                     requestIds.add(craftBatch.readUTF());
                     assertFalse(craftBatch.readUTF().isBlank());
-                    assertTrue(craftBatch.readLong() > 0);
+                    assertEquals(i == 0 ? 1 : 0, craftBatch.readLong());
                 }
                 assertEquals(0, craftBatch.available());
             }
@@ -332,6 +436,8 @@ class MultiplayerServiceTest {
             }
             farmBatchReceived.countDown();
             writeFrame(output, (byte) 3, "Gathered Wood x200".getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8));
+            writeFrame(output, (byte) 3, "Gathered Wood x1 (inventory full)".getBytes(
                     java.nio.charset.StandardCharsets.UTF_8));
             Thread.sleep(2_000);
         } catch (Exception exception) {

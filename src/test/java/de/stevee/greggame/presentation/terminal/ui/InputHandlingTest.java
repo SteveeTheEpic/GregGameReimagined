@@ -43,6 +43,43 @@ class InputHandlingTest {
     }
 
     @Test
+    void swingMouseClicksAndWheelReachTheTerminalInputQueue() {
+        var received = new java.util.ArrayDeque<KeyStroke>();
+        var terminal = new com.googlecode.lanterna.terminal.swing.SwingTerminal() {
+            @Override
+            public void addInput(KeyStroke input) {
+                received.add(input);
+            }
+        };
+        terminal.setSize(terminal.getPreferredSize());
+        SwingMouseInput.install(terminal);
+        var font = terminal.getFontConfiguration();
+        int x = 3 * font.getFontWidth() + 1;
+        int y = 2 * font.getFontHeight() + 1;
+        var position = new TerminalPosition(3, 2);
+        for (int button : new int[]{1, 3}) {
+            var click = new java.awt.event.MouseEvent(terminal, java.awt.event.MouseEvent.MOUSE_CLICKED,
+                    0, 0, x, y, 1, false, button);
+            for (var listener : terminal.getMouseListeners()) {
+                if (listener instanceof SwingMouseInput) listener.mouseClicked(click);
+            }
+            MouseAction action = assertInstanceOf(MouseAction.class, received.poll());
+            assertEquals(position, action.getPosition());
+            assertEquals(button, action.getButton());
+            assertEquals(MouseActionType.CLICK_RELEASE, action.getActionType());
+        }
+        var wheel = new java.awt.event.MouseWheelEvent(terminal, java.awt.event.MouseEvent.MOUSE_WHEEL,
+                0, 0, x, y, 0, false, java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, 1, -2);
+        for (var listener : terminal.getMouseWheelListeners()) listener.mouseWheelMoved(wheel);
+        for (int i = 0; i < 2; i++) {
+            MouseAction action = assertInstanceOf(MouseAction.class, received.poll());
+            assertEquals(position, action.getPosition());
+            assertEquals(MouseActionType.SCROLL_UP, action.getActionType());
+        }
+        assertNull(received.poll());
+    }
+
+    @Test
     void mouseHitTestingSelectsScrolledListRowAndActivatesOnlyTheChosenEntry() throws IOException {
         HoverActionListBox list = new HoverActionListBox();
         AtomicInteger firstAction = new AtomicInteger();
@@ -69,6 +106,8 @@ class InputHandlingTest {
             assertEquals(0, firstAction.get());
             assertEquals(1, secondAction.get());
 
+            assertFalse(list.selectByMouse(new MouseAction(MouseActionType.CLICK_RELEASE, 1,
+                    row.withRelativeRow(1))));
             assertFalse(list.selectByMouse(new MouseAction(MouseActionType.CLICK_RELEASE, 1,
                     new TerminalPosition(40, 40))));
         } finally {

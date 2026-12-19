@@ -1,6 +1,9 @@
 package de.stevee.greggame.presentation.terminal.panel;
 
+import de.stevee.greggame.application.service.PlayerActions;
+
 import com.googlecode.lanterna.TextColor;
+import de.stevee.greggame.presentation.terminal.render.DesktopTheme;
 import com.googlecode.lanterna.gui2.AbstractListBox;
 import com.googlecode.lanterna.gui2.ActionListBox;
 import com.googlecode.lanterna.gui2.Label;
@@ -24,7 +27,6 @@ import de.stevee.greggame.presentation.terminal.render.SearchPanel;
 import de.stevee.greggame.presentation.terminal.component.HoverActionListBox;
 import de.stevee.greggame.presentation.terminal.ui.ModifierState;
 import de.stevee.greggame.domain.state.GameStateLock;
-import de.stevee.greggame.infrastructure.network.MultiplayerService;
 
 import java.util.Comparator;
 import java.util.ArrayList;
@@ -42,14 +44,14 @@ import lombok.Getter;
 public class CraftPanel extends SearchPanel<Recipe> {
     private final CraftInfoPanel craftInfoPanel;
     private Recipe selected;
-    private static final java.util.Set<String> PROGRESSION_DISCOVERY_RECIPES =
-            java.util.Set.of("Titanium Pattern Matrix", "Blank Crafting Pattern");
     private long lastAvailabilityCheck;
     private int lastStateFingerprint = Integer.MIN_VALUE;
     private boolean showAdvancedRecipes;
     private final ModifierState modifierState;
     private final Set<String> expandedMaterialGroups = new HashSet<>();
     private List<CraftRowAction> displayedRows = List.of();
+    private boolean automaticMultiplier = true;
+    private boolean updatingMultiplierField;
     @Getter
     private final TextBox multiplierInput = new TextBox(new com.googlecode.lanterna.TerminalSize(20, 1), "1");
     @Getter
@@ -71,9 +73,9 @@ public class CraftPanel extends SearchPanel<Recipe> {
             public void drawItem(TextGUIGraphics graphics, ActionListBox list, int index,
                                  Runnable item, boolean isSelected, boolean hasFocus) {
                 String label = item.toString();
-                graphics.setBackgroundColor(isSelected && hasFocus ? TextColor.ANSI.BLUE : TextColor.ANSI.BLACK);
-                graphics.setForegroundColor(item instanceof CraftRowAction action
-                        ? action.foreground() : TextColor.ANSI.WHITE);
+                graphics.setBackgroundColor(DesktopTheme.listBackground(list, isSelected && hasFocus));
+                graphics.setForegroundColor(DesktopTheme.semantic(list, item instanceof CraftRowAction action
+                        ? action.foreground() : TextColor.ANSI.WHITE));
                 graphics.fill(' ');
                 if (graphics.getSize().getColumns() > 0 && graphics.getSize().getRows() > 0) {
                     graphics.putString(0, 0, label);
@@ -83,18 +85,26 @@ public class CraftPanel extends SearchPanel<Recipe> {
         getRecipeList().addListener(this::selectDisplayedRow);
         multiplierInput.setValidationPattern(CraftMultiplier.inputPattern());
         craftButton.addItem("Craft selected recipe", this::craftSelected);
+        craftButton.addItem("Use automatic maximum", () -> {
+            automaticMultiplier = true;
+            refreshMultiplierPreview();
+        });
         advancedToggle.addItem("", this::toggleAdvancedRecipes);
         Panel footer = new Panel(new com.googlecode.lanterna.gui2.LinearLayout(
                 com.googlecode.lanterna.gui2.Direction.VERTICAL));
-        footer.addComponent(new Label("Multiplier (1-" + CraftMultiplier.formatCompact(CraftMultiplier.MAXIMUM) + "):"));
+        footer.addComponent(new Label("Batch multiplier (edit for a fixed quantity)"));
         footer.addComponent(multiplierInput);
         footer.addComponent(multiplierStatus);
         footer.addComponent(craftButton);
         footer.addComponent(advancedToggle);
-        footer.addComponent(new Label("Ctrl x25 | Alt x8 | Tab: cycle focus | A: advanced recipes"));
+        footer.addComponent(new Label("Fixed quantity: Ctrl x25 | Alt x8 | Tab: cycle focus | A: advanced recipes"));
         addFooterComponent(footer);
-        getSearchBox().setTextChangeListener((_, _) -> refreshVisibleRecipes());
-        multiplierInput.setTextChangeListener((_, _) -> refreshMultiplierState());
+        getSearchBox().setTextChangeListener((text, changedByUser) -> refreshVisibleRecipes());
+        multiplierInput.setTextChangeListener((text, changedByUser) -> {
+            if (updatingMultiplierField) return;
+            automaticMultiplier = false;
+            refreshMultiplierState();
+        });
         refreshAdvancedToggle();
         refreshVisibleRecipes();
         refreshMultiplierPreview();
@@ -115,22 +125,26 @@ public class CraftPanel extends SearchPanel<Recipe> {
     }
 
     public void craftSelected(long multiplier) {
-        if (selected == null) return;
-        if (!MultiplayerService.getInstance().requestCraft(selected, multiplier)) {
-            selected.startWithMultiplier(multiplier);
-        }
+        if (selected == null || multiplier == 0) return;
+        PlayerActions.craft(selected, multiplier);
         refreshAvailabilityNow();
     }
 
     public void craftSelected() {
         try {
-            craftSelected(effectiveMultiplier());
+            if (automaticMultiplier && selected != null) {
+                PlayerActions.craftMaximum(selected);
+                refreshAvailabilityNow();
+            } else {
+                craftSelected(effectiveMultiplier());
+            }
         } catch (IllegalArgumentException exception) {
             multiplierStatus.setText(exception.getMessage());
         }
     }
 
     public long effectiveMultiplier() {
+        if (automaticMultiplier) return selected == null ? 0 : selected.getPlan().parallel();
         return modifierState.quantityMultiplier(CraftMultiplier.parse(multiplierInput.getText()));
     }
 
@@ -139,7 +153,20 @@ public class CraftPanel extends SearchPanel<Recipe> {
         String error = null;
         try {
             multiplier = effectiveMultiplier();
-            multiplierStatus.setText("Effective: x" + multiplier);
+            if (automaticMultiplier) {
+                String value = Long.toString(multiplier);
+                if (!value.equals(multiplierInput.getText())) {
+                    updatingMultiplierField = true;
+                    try {
+                        multiplierInput.setText(value);
+                    } finally {
+                        updatingMultiplierField = false;
+                    }
+                }
+                multiplierStatus.setText("Automatic maximum: x" + value);
+            } else {
+                multiplierStatus.setText("Effective: x" + multiplier);
+            }
         } catch (IllegalArgumentException exception) {
             error = exception.getMessage();
             multiplierStatus.setText(error);
@@ -162,13 +189,16 @@ public class CraftPanel extends SearchPanel<Recipe> {
         if (craft == null) return List.of();
         List<ContextAction> actions = new java.util.ArrayList<>();
         actions.add(ContextAction.of("view", "View recipe", this::refreshSelection));
+        if (multiplier == 0) return List.copyOf(actions);
         Recipe.Plan plan = craft.getPlan(multiplier);
         if (plan.craftable() && plan.parallel() == multiplier) {
             actions.add(ContextAction.of("craft", craftLabel(craft, multiplier),
                     () -> {
-                        if (!MultiplayerService.getInstance().requestCraft(craft, multiplier)) {
-                            craft.startWithMultiplier(multiplier);
+                        if (automaticMultiplier && selected == craft) {
+                            craftSelected();
+                            return;
                         }
+                        PlayerActions.craft(craft, multiplier);
                     }));
         }
         return List.copyOf(actions);
@@ -251,8 +281,7 @@ public class CraftPanel extends SearchPanel<Recipe> {
 
     private void refreshVisibleRecipes() {
         List<Recipe> visibleRecipes = RecipeRegistry.all().stream()
-                .filter(craft -> RecipeVisibility.isVisible(craft, showAdvancedRecipes,
-                        PROGRESSION_DISCOVERY_RECIPES.contains(craft.getId())))
+                .filter(craft -> RecipeVisibility.isCraftMenuVisible(craft, showAdvancedRecipes))
                 .sorted(Comparator.comparing(Recipe::getId, String.CASE_INSENSITIVE_ORDER))
                 .toList();
         String query = getSearchBox().getText().trim().toLowerCase(Locale.ROOT);

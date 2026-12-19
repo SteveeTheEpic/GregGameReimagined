@@ -36,7 +36,7 @@ public final class Progression {
             Map.entry("Platinum", Progression.Tier.IV), Map.entry("Palladium", Progression.Tier.IV),
             Map.entry("Rhodium", Progression.Tier.IV), Map.entry("Ruthenium", Progression.Tier.IV),
             Map.entry("Wrought Iron", Progression.Tier.ULV),
-            Map.entry("Bronze", Progression.Tier.LV),
+            Map.entry("Bronze", Progression.Tier.ULV),
             Map.entry("Brass", Progression.Tier.LV), Map.entry("Electrum", Progression.Tier.LV),
             Map.entry("Invar", Progression.Tier.MV), Map.entry("Kanthal", Progression.Tier.MV),
             Map.entry("Aluminium", Progression.Tier.MV),
@@ -44,6 +44,9 @@ public final class Progression {
             Map.entry("Titanium", Progression.Tier.HV),
             Map.entry("Tungstensteel", Progression.Tier.IV),
             Map.entry("HSS-G", Progression.Tier.LUV),
+            Map.entry("Rhodium-Plated Palladium", Progression.Tier.LUV),
+            Map.entry("Magnetohydrodynamically Constrained Star Matter", Progression.Tier.UXV),
+            Map.entry("MagMatter", Progression.Tier.UXV),
             Map.entry("Osmiridium", Progression.Tier.ZPM),
             Map.entry("Ruridit", Progression.Tier.ZPM),
             Map.entry("Naquadah", Progression.Tier.LUV),
@@ -53,9 +56,9 @@ public final class Progression {
             Map.entry("Neutronium", Progression.Tier.UHV),
             Map.entry("Cosmic Neutronium", Progression.Tier.UEV),
             Map.entry("Hypogen", Progression.Tier.UEV),
-            Map.entry("Infinity", Progression.Tier.UMV),
-            Map.entry("SpaceTime", Progression.Tier.UXV),
-            Map.entry("Transcendent Metal", Progression.Tier.OpV),
+            Map.entry("Infinity", Progression.Tier.UEV),
+            Map.entry("SpaceTime", Progression.Tier.UMV),
+            Map.entry("Transcendent Metal", Progression.Tier.UIV),
             Map.entry("Eternity Alloy", Progression.Tier.MAX),
             Map.entry("Maximum Alloy", Progression.Tier.MAX)
     );
@@ -69,13 +72,24 @@ public final class Progression {
 
     public static Progression getInstance() { return INSTANCE; }
 
+    /** The highest voltage supported by both generation and storage, independent of stored EU. */
+    public static Energy.VF networkVoltage() {
+        return Energy.getAvailableTier();
+    }
+
+    public static Energy.VF nextNetworkVoltage(Energy.VF current) {
+        var ladder = Energy.VF.values();
+        int next = current.ordinal() + 1;
+        return next < ladder.length ? ladder[next] : null;
+    }
+
     public Tier tier(String id) {
         for (Tier tier : tiers) if (tier.name().equalsIgnoreCase(id)) return tier;
         return null;
     }
 
     public Tier tierForVoltage(int voltageOrdinal) {
-        Tier result = tiers.getFirst();
+        Tier result = tiers.get(0);
         for (Tier tier : tiers) {
             if (tier.getVoltage().ordinal() > voltageOrdinal) break;
             result = tier;
@@ -135,7 +149,7 @@ public final class Progression {
                 .filter(Machine::isGenerator)
                 .filter(generator -> generator.getCount() > 0)
                 .anyMatch(generator -> generator.getVoltageTier().ordinal() >= voltage.ordinal()
-                        && Energy.getAvailableTier().ordinal() >= voltage.ordinal());
+                        && networkVoltage().ordinal() >= voltage.ordinal());
     }
 
     /** Free recipes do not require an electrical progression unlock. */
@@ -195,12 +209,13 @@ public final class Progression {
         putRule(rules, "main.workshop", QuestDefinition.PrerequisiteMode.ALL, "main.essentials");
         putRule(rules, "main.fuel", QuestDefinition.PrerequisiteMode.ALL, "main.workshop");
         putRule(rules, "main.metals", QuestDefinition.PrerequisiteMode.ALL, "main.fuel");
+        putRule(rules, "main.steam-workshop", QuestDefinition.PrerequisiteMode.ALL, "main.metals");
         putRule(rules, "main.steel", QuestDefinition.PrerequisiteMode.ALL, "main.metals", "main.stone");
         putRule(rules, "main.ulv-parts", QuestDefinition.PrerequisiteMode.ALL, "main.steel");
         putRule(rules, "main.first-generator", QuestDefinition.PrerequisiteMode.ALL,
                 "main.fuel", "main.metals");
         putRule(rules, "main.powered-machine", QuestDefinition.PrerequisiteMode.ALL, "main.first-generator");
-        putRule(rules, "main.stone", QuestDefinition.PrerequisiteMode.ALL, "main.powered-machine");
+        putRule(rules, "main.stone", QuestDefinition.PrerequisiteMode.ALL, "main.workshop");
         putRule(rules, "main.ulv-industry", QuestDefinition.PrerequisiteMode.ALL,
                 "main.ulv-parts", "main.powered-machine");
 
@@ -231,9 +246,31 @@ public final class Progression {
                         fuelQuestId == null ? partsId : fuelQuestId);
             }
             putRule(rules, operationId, QuestDefinition.PrerequisiteMode.ALL, infrastructureId);
+            if (tier.ordinal() >= Tier.EV.ordinal()) {
+                if (tier == Tier.UMV) {
+                    putRule(rules, "side." + id + "-extraction", QuestDefinition.PrerequisiteMode.ALL,
+                            infrastructureId, "side.uiv-extraction");
+                } else {
+                    putRule(rules, "side." + id + "-extraction", QuestDefinition.PrerequisiteMode.ALL, infrastructureId);
+                }
+                putRule(rules, "side." + id + "-supply", QuestDefinition.PrerequisiteMode.ALL,
+                        "side." + id + "-extraction");
+            }
             previousOperation = operationId;
         }
 
+        for (GeologicalDeposit deposit : GeologicalDeposit.values()) {
+            putRule(rules, deposit.questId(), QuestDefinition.PrerequisiteMode.ALL,
+                    "main." + deposit.tier().name().toLowerCase(Locale.ROOT) + "-infrastructure");
+        }
+        putRule(rules, "side.steam-demand", QuestDefinition.PrerequisiteMode.ALL,
+                "main.steam-workshop", "main.first-generator");
+        putRule(rules, "side.lv-production-lines", QuestDefinition.PrerequisiteMode.ALL, "main.lv-infrastructure");
+        putRule(rules, "side.mv-aluminium-throughput", QuestDefinition.PrerequisiteMode.ALL, "main.mv-infrastructure");
+        putRule(rules, "side.hv-byproducts", QuestDefinition.PrerequisiteMode.ALL,
+                "main.hv-infrastructure", "side.hydrometallurgy");
+        putRule(rules, "side.ev-titanium-throughput", QuestDefinition.PrerequisiteMode.ALL, "main.ev-infrastructure");
+        putRule(rules, "side.iv-shared-metallurgy", QuestDefinition.PrerequisiteMode.ALL, "main.iv-infrastructure");
         putRule(rules, "side.power-storage", QuestDefinition.PrerequisiteMode.ALL, "main.first-generator");
         putRule(rules, "side.pin-item", QuestDefinition.PrerequisiteMode.ALL, "main.first-tools");
         putRule(rules, "side.bulk-steel", QuestDefinition.PrerequisiteMode.ALL, "main.steel");
@@ -278,6 +315,17 @@ public final class Progression {
                 "side.enriched-naquadah", "main.uv-infrastructure");
         putRule(rules, "side.naquadah-fuel", QuestDefinition.PrerequisiteMode.ALL,
                 "main.zpm-components", "side.platinum-industry", "side.enriched-naquadah");
+        putRule(rules, "side.nanochip-complex", QuestDefinition.PrerequisiteMode.ALL, "main.uev-infrastructure");
+        putRule(rules, "side.nano-forge", QuestDefinition.PrerequisiteMode.ALL, "main.uhv-factory");
+        putRule(rules, "side.stargate-survey", QuestDefinition.PrerequisiteMode.ALL,
+                "main.max-factory", "side.max-extraction");
+        putRule(rules, "side.stargate-thermal", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-survey");
+        putRule(rules, "side.stargate-quantum", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-thermal");
+        putRule(rules, "side.stargate-power", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-quantum");
+        putRule(rules, "side.stargate-parts", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-power");
+        putRule(rules, "side.stargate-compression", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-power");
+        putRule(rules, "side.stargate-assembly", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-parts");
+        putRule(rules, "side.stargate-activation", QuestDefinition.PrerequisiteMode.ALL, "side.stargate-assembly");
         return Map.copyOf(rules);
     }
 
@@ -316,15 +364,15 @@ public final class Progression {
         HV(Energy.VF.HV, "Stainless Steel", "Stainless Steel Casing", "Advanced", 8),
         EV(Energy.VF.EV, "Titanium", "Titanium Casing", "Elite", 16),
         IV(Energy.VF.IV, "Tungstensteel", "Tungstensteel Casing", "Master", 24),
-        LUV(Energy.VF.LuV, "HSS-G", "HSS-G Casing", "Ultimate", 32),
-        ZPM(Energy.VF.ZPM, "Osmiridium", "Osmiridium Casing", "Superconductor", 40),
-        UV(Energy.VF.UV, "Naquadah Alloy", "Naquadah Alloy Casing", "Infinite", 48),
+        LUV(Energy.VF.LuV, "Rhodium-Plated Palladium", "Rhodium-Plated Palladium Casing", "Ultimate", 32),
+        ZPM(Energy.VF.ZPM, "Iridium", "Iridium Casing", "Superconductor", 40),
+        UV(Energy.VF.UV, "Osmium", "Osmium Casing", "Infinite", 48),
         UHV(Energy.VF.UHV, "Neutronium", "Neutronium Casing", "Bio", 56),
-        UEV(Energy.VF.UEV, "Cosmic Neutronium", "Cosmic Neutronium Casing", "Exotic", 64),
-        UIV(Energy.VF.UIV, "Hypogen", "Hypogen Casing", "Cosmic", 72),
-        UMV(Energy.VF.UMV, "Infinity", "Infinity Casing", "Transcendent", 80),
-        UXV(Energy.VF.UXV, "SpaceTime", "SpaceTime Casing", "UXV", 88),
-        OpV(Energy.VF.OpV, "Transcendent Metal", "Transcendent Metal Casing", "OpV", 96),
+        UEV(Energy.VF.UEV, "Infinity", "Infinity Casing", "Exotic", 64),
+        UIV(Energy.VF.UIV, "Transcendent Metal", "Transcendent Metal Casing", "Cosmic", 72),
+        UMV(Energy.VF.UMV, "SpaceTime", "SpaceTime Casing", "Transcendent", 80),
+        UXV(Energy.VF.UXV, "Magnetohydrodynamically Constrained Star Matter", "Magnetohydrodynamically Constrained Star Matter Casing", "UXV", 88),
+        OpV(Energy.VF.OpV, "Transcendent Metal", "Reinforced Transcendent Metal Casing", "OpV", 96),
         MAX(Energy.VF.MAX, "Eternity Alloy", "Eternity Alloy Casing", "Maximum", 112);
 
         private final Energy.VF voltage;
@@ -335,6 +383,24 @@ public final class Progression {
 
         public String casingName() { return casingItemName; }
         public String circuitName() { return circuitFamily + " Circuit"; }
+
+        public static final int IRON_INGOTS_PER_FOUNDRY_STOCK = 5_000;
+        public static final int COPPER_INGOTS_PER_FOUNDRY_STOCK = 1_250;
+
+        public int bulkFoundryStockPerBatch() {
+            return switch (this) {
+                case UEV -> 2;
+                case UIV -> 5;
+                case UMV -> 20;
+                case UXV -> 25;
+                case OpV -> 30;
+                case MAX -> 40;
+                default -> 0;
+            };
+        }
+
+        public int bulkIronPerBatch() { return bulkFoundryStockPerBatch() * IRON_INGOTS_PER_FOUNDRY_STOCK; }
+        public int bulkCopperPerBatch() { return bulkFoundryStockPerBatch() * COPPER_INGOTS_PER_FOUNDRY_STOCK; }
     }
 
     public record QuestRule(QuestDefinition.PrerequisiteMode mode, List<String> prerequisites) {

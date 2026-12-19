@@ -3,11 +3,13 @@ package de.stevee.greggame.domain.crafting;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
 
 import de.stevee.greggame.domain.energy.Energy;
+import de.stevee.greggame.domain.fluid.Fluids;
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.item.Items;
 import de.stevee.greggame.domain.item.Tool;
 import de.stevee.greggame.domain.machine.Machine;
 import de.stevee.greggame.domain.machine.Machines;
+import de.stevee.greggame.domain.machine.PassiveProcessing;
 import de.stevee.greggame.domain.machine.structure.MachinePart;
 import de.stevee.greggame.domain.machine.structure.StructureDefinition;
 import de.stevee.greggame.domain.process.GameProcess;
@@ -39,12 +41,112 @@ class CraftExecutionTest {
     }
 
     @Test
+    void oneTickRepeatBatchesChainWithoutWaitingForTheIdleRetry() {
+        var definition = new Machine(unique("Repeat press")).setCount(1);
+        var machine = definition.getOwnedInstance(1);
+        var input = new Item(unique("Repeat input"));
+        var output = new Item(unique("Repeat output"));
+        machine.getItemInputBuffer().restore(java.util.Map.of(input.id(), 3));
+        var recipe = new Recipe(unique("Repeat recipe")).requireMachine(definition)
+                .addItem(input.getAmount(1)).addOutput(output.getAmount(1)).setCraftDurationTicks(1);
+        var processes = ProcessManager.getInstance();
+        try {
+            PassiveProcessing.configure(machine, recipe);
+            for (int tick = 0; tick < 5 && processes.getActive().isEmpty(); tick++) PassiveProcessing.tick();
+            assertEquals(1, processes.getActive().size());
+
+            processes.tick(1);
+            PassiveProcessing.tick();
+            assertEquals(1, machine.getItemOutputBuffer().quantity(output));
+            assertEquals(1, processes.getActive().size(), "The next batch should already be queued");
+
+            PassiveProcessing.configure(machine, null);
+            processes.tick(1);
+            PassiveProcessing.tick();
+            assertEquals(2, machine.getItemOutputBuffer().quantity(output));
+            assertTrue(processes.getActive().isEmpty());
+        } finally {
+            PassiveProcessing.cancelRunningBatches();
+            RecipeRegistry.unregister(recipe.id());
+            definition.setCount(0);
+        }
+    }
+
+    @Test
+    void subTickOverclocksIncreaseParallelWhileRespectingPowerAndExactAmounts() {
+        Machines.GENERATORS.get(Tier.HV).setCount(1);
+        Machines.ENERGY_STORAGE.get(Tier.HV).setCount(1);
+        Energy.setStored(1_000);
+        var definition = new Machine(unique("Sub-tick press"), Energy.VF.HV.getVoltage())
+                .setVoltageTier(Energy.VF.HV).setMaxParallel(2).setFluidCapacity(100).setCount(1);
+        var machine = definition.getOwnedInstance(1);
+        var input = new Item(unique("Sub-tick input"));
+        var output = new Item(unique("Sub-tick output"));
+        input.addQuantity(12);
+        var recipe = Recipe.builder(unique("Sub-tick recipe")).machine(definition).voltage(Energy.VF.LV)
+                .parallel(2).energy(1).duration(1).input(input.getAmount(1)).output(output.getAmount(1))
+                .fluidInput(Fluids.WATER, 10).build();
+        try {
+            machine.getFluidTank().add(Fluids.WATER, 100);
+            var base = recipe.getPlan(machine, 12);
+            assertEquals(2, base.parallel());
+            assertEquals(0, base.subTickParallelBonus());
+
+            machine.setOverclockingEnabled(true);
+            assertEquals(8, recipe.getFluidSupplyBatchLimit(machine, 12));
+            assertEquals(4, recipe.getRepeatFluidSupplyBatchLimit(machine));
+            var maximum = recipe.getPlan(machine, 12);
+            assertEquals(8, maximum.parallel());
+            assertEquals(1, maximum.durationTicks());
+            assertEquals(6, maximum.subTickParallelBonus());
+            assertEquals(2, maximum.overclockLevels());
+            assertEquals(128, maximum.totalEnergy());
+
+            var exact = recipe.getPlan(machine, 3);
+            assertEquals(3, exact.parallel());
+            assertEquals(12, exact.totalEnergy(), "A second overclock adds no throughput to this request");
+            Energy.setStored(7);
+            assertEquals(2, recipe.getPlan(machine, 12).parallel(), "Low stored EU falls back to the base batch");
+            Energy.setStored(1_000);
+
+            var batch = recipe.startOnMachineExactly(machine, 8);
+            assertEquals(4, input.getAvailableQuantity());
+            assertEquals(0, output.getQuantity());
+            ProcessManager.getInstance().tick(1);
+            assertEquals(ProcessState.COMPLETED, batch.getState());
+            assertEquals(8, output.getQuantity());
+            assertEquals(20, machine.getFluidTank().quantity(Fluids.WATER));
+            assertEquals(872, Energy.getStored());
+
+            machine.getItemInputBuffer().restore(java.util.Map.of(input.id(), 4));
+            var repeated = recipe.startRepeatedBatch(machine);
+            assertNotNull(repeated);
+            assertEquals(2, repeated.getParallel(), "Repeat production is limited by the remaining fluid");
+            ProcessManager.getInstance().tick(1);
+            assertEquals(8, output.getQuantity());
+            assertEquals(2, machine.getItemOutputBuffer().quantity(output));
+
+            machine.setMaxParallel(3);
+            input.addQuantity(4);
+            var fractional = Recipe.builder(unique("Fractional recipe")).machine(definition).voltage(Energy.VF.LV)
+                    .energy(1).duration(3).input(input.getAmount(1)).output(output.getAmount(1)).build();
+            var fractionalPlan = fractional.getPlan(machine);
+            assertEquals(1, fractionalPlan.durationTicks());
+            assertEquals(4, fractionalPlan.parallel(), "Three lanes at 0.75 ticks allow four, rather than six, crafts");
+            assertEquals(1, fractionalPlan.subTickParallelBonus());
+        } finally {
+            ProcessManager.getInstance().cancelAll();
+            definition.setCount(0);
+        }
+    }
+
+    @Test
     void recipeDurationValuesAreTicksAtTwentyTicksPerSecond() {
         Item input = new Item(unique("Tick Input"));
         input.addQuantity(1);
         Item output = new Item(unique("Tick Output"));
         Recipe recipe = Recipe.builder(unique("Tick Recipe"))
-                .input(input, 1).output(output, 1)
+                .input(input.getAmount(1)).output(output.getAmount(1))
                 .machine(Machines.CRAFTING_TABLE).energy(0).duration(150).build();
 
         GameProcess process = recipe.start(1);
@@ -61,13 +163,43 @@ class CraftExecutionTest {
     }
 
     @Test
+    void targetedBatchPausesAndResumesOnItsOwnMachine() {
+        Item input = new Item(unique("Batch input"));
+        Item output = new Item(unique("Batch output"));
+        input.addQuantity(4);
+        Machine definition = new Machine(unique("Batch press"), 8).setMaxParallel(3).setCount(2);
+        Machine first = definition.getOwnedInstances().getFirst();
+        Machine second = definition.getOwnedInstances().getLast();
+        Recipe recipe = Recipe.builder(unique("Pressing")).machine(definition)
+                .input(input.getAmount(1)).output(output.getAmount(1)).parallel(3).duration(10).energy(0).build();
+        recipe.setSelectedMachine(first);
+        assertThrows(IllegalStateException.class, () -> recipe.startOnMachineExactly(second, 4));
+        assertEquals(4, input.getAvailableQuantity(), "An oversized custom request must reserve nothing");
+        GameProcess batch = recipe.startOnMachine(second, CraftMultiplier.MAXIMUM);
+        assertSame(second, batch.getMachine());
+        assertEquals(3, batch.getParallel());
+        second.setProductionPaused(true);
+        assertThrows(IllegalStateException.class, () -> recipe.startOnMachine(second, 1));
+        assertEquals(1, input.getAvailableQuantity());
+        assertSame(first, recipe.startOnMachineExactly(first, 1).getMachine());
+        ProcessManager.getInstance().tick(10);
+        assertEquals(ProcessState.STALLED, batch.getState());
+        assertEquals(0, batch.getElapsedTicks());
+        assertEquals(1, output.getQuantity());
+        second.setProductionPaused(false);
+        ProcessManager.getInstance().tick(10);
+        assertEquals(ProcessState.COMPLETED, batch.getState());
+        assertEquals(4, output.getQuantity());
+    }
+
+    @Test
     void outputCapacityFailureDoesNotConsumeInputsOrEnergy() {
         Item input = new Item(unique("Input"));
         input.addQuantity(4);
         Item output = new Item(unique("Output")).setCapacity(1);
         output.addQuantity(1);
         Machine machine = new Machine(unique("Machine"), 8).setCount(1).getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Recipe")).addItem(input, 1).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Recipe")).addItem(input.getAmount(1)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setRequiredEnergy(50).setCraftDurationTicks(100);
 
         Recipe.Plan plan = craft.getPlan(machine);
@@ -89,7 +221,7 @@ class CraftExecutionTest {
         Machine machineDefinition = new Machine(unique("Machine"), 8);
         machineDefinition.setCount(1);
         Machine machine = machineDefinition.getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Recipe")).addItem(input, 1).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Recipe")).addItem(input.getAmount(1)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setRequiredVoltage(Energy.VF.LV).setRequiredEnergy(5_000)
                 .setCraftDurationTicks(100);
 
@@ -121,7 +253,7 @@ class CraftExecutionTest {
         Machine machineDefinition = new Machine(unique("Machine"), 32).setMaxParallel(4);
         machineDefinition.setCount(1);
         Machine machine = machineDefinition.getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Recipe")).addItem(input, 2).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Recipe")).addItem(input.getAmount(2)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setMaximumParallel(3).setRequiredEnergy(20).setCraftDurationTicks(2);
 
         Recipe.Plan plan = craft.getPlan(machine);
@@ -158,7 +290,7 @@ class CraftExecutionTest {
         Machine machineDefinition = new Machine(unique("Multiplier Machine"), 32).setMaxParallel(30);
         machineDefinition.setCount(1);
         Machine machine = machineDefinition.getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Multiplier Recipe")).addItem(input, 1).addOutput(output, 2)
+        Recipe craft = new Recipe(unique("Multiplier Recipe")).addItem(input.getAmount(1)).addOutput(output.getAmount(2))
                 .requireMachine(machine).setMaximumParallel(30).setCraftDurationTicks(50);
 
         GameProcess eightCrafts = craft.startWithMultiplier(8);
@@ -187,7 +319,7 @@ class CraftExecutionTest {
         Machine machineDefinition = new Machine(unique("Multiplier Machine"), 32).setMaxParallel(30);
         machineDefinition.setCount(1);
         Machine machine = machineDefinition.getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Multiplier Recipe")).addItem(input, 1).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Multiplier Recipe")).addItem(input.getAmount(1)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setCraftDurationTicks(50);
 
         assertThrows(IllegalArgumentException.class, () -> craft.startWithMultiplier(0));
@@ -209,7 +341,7 @@ class CraftExecutionTest {
         machineDefinition.setCount(1);
         Machine machine = machineDefinition.getOwnedInstances().getFirst();
         Recipe craft = new Recipe(unique("Combined Modifier Recipe"))
-                .addItem(input, 1).addOutput(output, 1).requireMachine(machine)
+                .addItem(input.getAmount(1)).addOutput(output.getAmount(1)).requireMachine(machine)
                 .setMaximumParallel(200).setCraftDurationTicks(50);
 
         ModifierState modifiers = new ModifierState();
@@ -232,7 +364,7 @@ class CraftExecutionTest {
         input.addQuantity(3);
         Item output = new Item(unique("Output"));
         Machine machine = new Machine(unique("Machine"), 8).setCount(1).getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Recipe")).addItem(input, 2).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Recipe")).addItem(input.getAmount(2)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setRequiredEnergy(25).setCraftDurationTicks(20);
 
         long energyBefore = Energy.getStored();
@@ -255,7 +387,7 @@ class CraftExecutionTest {
         input.addQuantity(2);
         Item output = new Item(unique("Output"));
         Machine machine = new Machine(unique("Machine"), 8).setCount(1).getOwnedInstances().getFirst();
-        Recipe craft = new Recipe(unique("Powered Recipe")).addItem(input, 1).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Powered Recipe")).addItem(input.getAmount(1)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setRequiredEnergy(100).setCraftDurationTicks(1_000);
 
         GameProcess process = craft.start(1);
@@ -295,7 +427,7 @@ class CraftExecutionTest {
         Item input = new Item(unique("Input"));
         input.addQuantity(1);
         Item output = new Item(unique("Output"));
-        Recipe craft = new Recipe(unique("Recipe")).addItem(input, 1).addOutput(output, 1)
+        Recipe craft = new Recipe(unique("Recipe")).addItem(input.getAmount(1)).addOutput(output.getAmount(1))
                 .requireMachine(machine).setCraftDurationTicks(100);
 
         craft.craft();
@@ -323,7 +455,7 @@ class CraftExecutionTest {
         material.addQuantity(2);
         Machine machine = new Machine(unique("Tool Bench"), 8).setCount(1).getOwnedInstances().getFirst();
         Recipe upgrade = new Recipe(unique("Tool Upgrade"))
-                .addItem(tool, 1).addItem(material, 1).addOutput(upgradedTool, 1)
+                .addItem(tool.getAmount(1)).addItem(material.getAmount(1)).addOutput(upgradedTool.getAmount(1))
                 .requireMachine(machine).requireTool(tool, Progression.Tier.ULV)
                 .setToolOutputTier(upgradedTool, Progression.Tier.LV).setCraftDurationTicks(100);
 
@@ -339,7 +471,7 @@ class CraftExecutionTest {
         assertEquals(1, material.getQuantity());
 
         Recipe downgrade = new Recipe(unique("Tool Downgrade"))
-                .addItem(upgradedTool, 1).addItem(material, 1).addOutput(tool, 1)
+                .addItem(upgradedTool.getAmount(1)).addItem(material.getAmount(1)).addOutput(tool.getAmount(1))
                 .requireMachine(machine).setToolOutputTier(tool, Progression.Tier.ULV);
         long energyBefore = Energy.getStored();
         assertEquals(Recipe.AvailabilityStatus.TOOL_TIER,
@@ -385,7 +517,7 @@ class CraftExecutionTest {
             input.addQuantity(1);
             Tool invalidOutput = new Tool(unique("Unconfigured tool"), Progression.Tier.MV);
             Recipe invalidToolRecipe = new Recipe(unique("Invalid tool output"))
-                    .addItem(input, 1).addOutput(invalidOutput, 1)
+                    .addItem(input.getAmount(1)).addOutput(invalidOutput.getAmount(1))
                     .requireMachine(Machines.CRAFTING_TABLE).setRequiredEnergy(1);
             try {
                 assertFalse(invalidToolRecipe.getPlan().craftable());
@@ -413,7 +545,7 @@ class CraftExecutionTest {
         material.addQuantity(1);
         Machine machine = new Machine(unique("Basic Bench"), 8).setCount(1).getOwnedInstances().getFirst();
         Recipe craft = new Recipe(unique("Independent Tool Recipe"))
-                .addItem(material, 1).addOutput(newLowerTierTool, 1)
+                .addItem(material.getAmount(1)).addOutput(newLowerTierTool.getAmount(1))
                 .requireMachine(machine).setToolOutputTier(newLowerTierTool, Progression.Tier.ULV)
                 .setCraftDurationTicks(100);
         try {
@@ -438,7 +570,7 @@ class CraftExecutionTest {
         Item output = new Item(unique("Output"));
         Machine machine = new Machine(unique("Bench"), 8).setCount(1).getOwnedInstances().getFirst();
         Recipe craft = new Recipe(unique("Missing Resource Recipe"))
-                .addItem(input, 1).addOutput(output, 1).requireMachine(machine);
+                .addItem(input.getAmount(1)).addOutput(output.getAmount(1)).requireMachine(machine);
 
         Recipe.Plan plan = craft.getPlan(machine);
         assertFalse(plan.craftable());

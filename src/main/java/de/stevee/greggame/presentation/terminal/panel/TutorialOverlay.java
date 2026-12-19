@@ -2,7 +2,7 @@ package de.stevee.greggame.presentation.terminal.panel;
 
 import com.googlecode.lanterna.TerminalPosition;
 import com.googlecode.lanterna.TerminalSize;
-import com.googlecode.lanterna.TextColor;
+import de.stevee.greggame.presentation.terminal.component.AccentLabel;
 import com.googlecode.lanterna.gui2.*;
 import com.googlecode.lanterna.input.KeyStroke;
 import com.googlecode.lanterna.input.KeyType;
@@ -44,9 +44,8 @@ public final class TutorialOverlay extends BasicWindow {
         setPosition(new TerminalPosition(Math.max(0, (columns - width) / 2),
                 Math.max(0, (rows - height) / 2)));
 
-        Label title = new Label("%d / %d — %s".formatted(
+        Label title = new AccentLabel("%d / %d — %s".formatted(
                 tutorial.getCurrentStep() + 1, tutorial.getSteps().size(), step.title()));
-        title.setForegroundColor(TextColor.ANSI.CYAN_BRIGHT);
         content.addComponent(title);
         explanation = new TextBox(new TerminalSize(bodyWidth, bodyHeight),
                 step.instruction(), TextBox.Style.MULTI_LINE);

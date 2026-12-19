@@ -42,9 +42,27 @@ public final class SavePanel extends DefaultPanel {
             log("Could not list save slots: " + exception.getMessage());
         }
         addItem("Create new save slot", this::createSlot);
+        addItem("Open developer sandbox", this::openDeveloperSandbox);
         addItem("Save current progress to selected slot", this::saveSelected);
         addItem("Load selected slot", this::loadSelected);
         addItem("Delete selected slot", this::deleteSelected);
+    }
+
+    private void openDeveloperSandbox() {
+        try {
+            var result = saves.openDeveloperSave();
+            selectedSlot = result.slotId();
+            UI ui = UI.getINSTANCE();
+            if (ui != null) {
+                ui.resetVoltagePreviews();
+                ui.refreshAll();
+            }
+            log("Opened " + result.slotId());
+            if (result.offline().applied()) log(result.offline().message().replace('\n', ' '));
+            refresh();
+        } catch (IOException | IllegalStateException exception) {
+            log("Could not open developer save: " + exception.getMessage());
+        }
     }
 
     public void refreshStatus() {
@@ -100,10 +118,14 @@ public final class SavePanel extends DefaultPanel {
         try {
             SaveService.LoadResult result = saves.load(slotToLoad);
             UI ui = UI.getINSTANCE();
-            if (ui != null) ui.refreshAll();
+            if (ui != null) {
+                ui.resetVoltagePreviews();
+                ui.refreshAll();
+            }
             log(result.recoveredFromBackup()
                     ? "Loaded " + slotToLoad + " from an earlier committed generation; damaged files were preserved"
                     : "Loaded save slot: " + slotToLoad);
+            if (result.offline().applied()) log(result.offline().message().replace('\n', ' '));
         } catch (IOException | RuntimeException exception) {
             log("Load failed: " + exception.getMessage());
         }

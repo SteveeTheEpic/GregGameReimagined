@@ -1,6 +1,6 @@
 package de.stevee.greggame.domain.item;
 
-import de.stevee.greggame.presentation.terminal.ui.UI;
+import de.stevee.greggame.application.service.GameMessages;
 import de.stevee.greggame.domain.progression.Progression;
 import de.stevee.greggame.domain.state.GameStateLock;
 import de.stevee.greggame.domain.quest.QuestService;
@@ -21,6 +21,10 @@ public class Item {
     @Setter
     public int requiredTier;
     private de.stevee.greggame.domain.material.Material material;
+
+    public ItemStack getAmount(int amount) {
+        return new ItemStack(this, amount);
+    }
 
     public Item(String name) {
         this(name, name, false, 0);
@@ -211,20 +215,30 @@ public class Item {
     public void farm(int amount) {
         if (amount < 1) throw new IllegalArgumentException("Gather quantity must be positive");
         synchronized (GameStateLock.LOCK) {
-            Progression.Tier availableTier = Items.highestOmnitoolTier();
-            if (availableTier != null && availableTier.ordinal() >= requiredTier) {
-                this.update();
-                this.addQuantity(amount);
-                QuestService.getInstance().recordItemProduced(name, amount);
-                UI ui = UI.getINSTANCE();
-                if (ui != null) ui.logInfo("%s: %d -> %d".formatted(displayName,
+            if (hasFarmingTool()) {
+                recordHarvest(amount);
+                GameMessages.publishFarmingSuccess("%s: %d -> %d".formatted(displayName,
                         prevQuantity, quantity));
             } else {
-                String required = requiredTier >= 0 && requiredTier < Progression.Tier.values().length
-                        ? Progression.Tier.values()[requiredTier].toString() : Integer.toString(requiredTier);
-                UI ui = UI.getINSTANCE();
-                if (ui != null) ui.logInfo("Required Omni Tool tier: %s".formatted(required));
+                GameMessages.publish("Required Omni Tool tier: " + farmingRequirement());
             }
         }
+    }
+
+    public boolean hasFarmingTool() {
+        Progression.Tier availableTier = Items.highestOmnitoolTier();
+        return availableTier != null && availableTier.ordinal() >= requiredTier;
+    }
+
+    public String farmingRequirement() {
+        var tiers = Progression.Tier.values();
+        return requiredTier >= 0 && requiredTier < tiers.length
+                ? tiers[requiredTier].toString() : Integer.toString(requiredTier);
+    }
+
+    void recordHarvest(int amount) {
+        update();
+        addQuantity(amount);
+        QuestService.getInstance().recordItemProduced(name, amount);
     }
 }

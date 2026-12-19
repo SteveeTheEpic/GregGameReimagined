@@ -1,10 +1,11 @@
-package de.stevee.greggame.domain.crafting.recipe;
+package de.stevee.greggame.data.recipe;
 
 import de.stevee.greggame.domain.crafting.RecipeCatalog;
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.crafting.RealismTier;
 import de.stevee.greggame.domain.item.Item;
+import de.stevee.greggame.domain.item.ItemStack;
 import de.stevee.greggame.domain.machine.Machine;
 import de.stevee.greggame.domain.machine.HeatingCoil;
 import de.stevee.greggame.domain.machine.Machines;
@@ -14,6 +15,7 @@ import de.stevee.greggame.domain.progression.Progression;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static de.stevee.greggame.domain.crafting.Recipe.*;
 import static de.stevee.greggame.domain.material.Material.FLAGS.*;
@@ -38,6 +40,9 @@ public final class MaterialRecipes {
                     "Molybdenum Ingot", "Molybdenum Ingot", "Chrome Ingot", "Chrome Ingot",
                     "Vanadium Ingot", "Cobalt Ingot"}),
             Map.entry("Osmiridium", new String[]{"Osmium Ingot", "Iridium Ingot"}),
+            Map.entry("Rhodium-Plated Palladium", new String[]{"Palladium Ingot", "Palladium Ingot", "Rhodium Ingot"}),
+            Map.entry("Magnetohydrodynamically Constrained Star Matter", new String[]{"SpaceTime Ingot", "Infinity Ingot", "Transcendent Metal Ingot"}),
+            Map.entry("MagMatter", new String[]{"SpaceTime Ingot", "Hypogen Ingot", "Naquadria Ingot"}),
             Map.entry("Ruridit", new String[]{"Ruthenium Ingot", "Iridium Ingot"}),
             Map.entry("Naquadah Alloy", new String[]{"Enriched Naquadah Ingot",
                     "Tungstensteel Ingot", "Gold Ingot"}),
@@ -47,17 +52,21 @@ public final class MaterialRecipes {
                     "Naquadah Alloy Ingot", "Naquadria Ingot"}),
             Map.entry("Hypogen", new String[]{"Cosmic Neutronium Ingot", "HSS-G Ingot"}),
             Map.entry("SpaceTime", new String[]{"Hypogen Ingot", "Infinity Ingot"}),
-            Map.entry("Transcendent Metal", new String[]{"SpaceTime Ingot", "Hypogen Ingot"}),
+            Map.entry("Transcendent Metal", new String[]{"Infinity Ingot", "Hypogen Ingot"}),
             Map.entry("Eternity Alloy", new String[]{"Transcendent Metal Ingot", "Infinity Ingot"}),
             Map.entry("Maximum Alloy", new String[]{"Eternity Alloy Ingot", "SpaceTime Ingot"})
     );
     private static final Map<String, String[]> ALLOY_PROCESS_INPUTS = Map.ofEntries(
             Map.entry("Wrought Iron", new String[]{"Charcoal"}),
-            Map.entry("Steel", new String[]{"Charcoal"}));
+            Map.entry("Steel", new String[]{"Charcoal", "Limestone"}));
 
-    private MaterialRecipes() { }
+    private final Consumer<Recipe> output;
 
-    public static void register() {
+    MaterialRecipes(Consumer<Recipe> output) {
+        this.output = output;
+    }
+
+    void generate() {
         for (Material material : Materials.materialRegistry.all()) {
             registerMaterial(material);
         }
@@ -115,8 +124,9 @@ public final class MaterialRecipes {
         return List.copyOf(errors);
     }
 
-    private static void registerMaterial(Material material) {
+    private void registerMaterial(Material material) {
         String id = material.id();
+        boolean starterOre = id.equals("Iron") || id.equals("Copper") || id.equals("Tin");
         Progression.Tier tier = Progression.getInstance().materialTier(id);
         Progression.Tier processingTier = previousTier(tier);
         Machine station = stationForForms(processingTier);
@@ -125,141 +135,167 @@ public final class MaterialRecipes {
                     ? Machines.CRAFTING_TABLE : Machines.MACERATOR;
             if (id.equals("Chrome")) {
                 add("Chromium Ore Crushing", "Ore processing", Machines.MACERATOR, Progression.Tier.ULV, 4, 300, 2,
-                        inputs(stack(item(id + " Ore"), 1)), outputs(stack(item(id + " Crushed Ore"), 2)));
+                        inputs(item(id + " Ore").getAmount(1)), outputs(item(id + " Crushed Ore").getAmount(2)));
                 add("Chromium Concentration", "Ore processing", Machines.MIXER, Progression.Tier.LV, 16, 600, 2,
-                        inputs(stack(item(id + " Crushed Ore"), 2)), outputs(stack(item(id + " Concentrate"), 1)));
+                        inputs(item(id + " Crushed Ore").getAmount(2)), outputs(item(id + " Concentrate").getAmount(1)));
                 add("Chromium Reduction", "Ore processing", Machines.ALLOY_SMELTER,
                         Progression.Tier.LV, 16, 700, 2,
-                        inputs(stack(item(id + " Concentrate"), 1), stack(RecipeCatalog.item("Coke"), 1)),
-                        outputs(stack(item(id + " Dust"), 1)));
+                        inputs(item(id + " Concentrate").getAmount(1), RecipeCatalog.item("Coke").getAmount(1)),
+                        outputs(item(id + " Dust").getAmount(1)));
             } else {
                 add(id + " Ore Crushing", "Ore processing", oreProcessingStation, Progression.Tier.ULV,
-                        tier == Progression.Tier.ULV ? 0 : 4, 300, 2,
-                        inputs(stack(item(id + " Ore"), 1)), outputs(stack(item(id + " Dust"), 2)));
+                        tier == Progression.Tier.ULV ? 0 : 4, starterOre ? 80 : 300, 2,
+                        inputs(item(id + " Ore").getAmount(1)), outputs(item(id + " Dust").getAmount(starterOre ? 1 : 2)));
             }
             if (tier.ordinal() <= Progression.Tier.LV.ordinal()) {
                 add(id + " Dust Smelting", "Smelting", Machines.FURNACE, Progression.Tier.ULV,
-                        tier == Progression.Tier.ULV ? 0 : 8, 500, 2,
-                        inputs(stack(item(id + " Dust"), 1)), outputs(stack(item(id + " Ingot"), 1)));
+                        tier == Progression.Tier.ULV ? 0 : 8, starterOre ? 100 : 500, 2,
+                        inputs(item(id + " Dust").getAmount(1)), outputs(item(id + " Ingot").getAmount(1)));
             } else {
                 addCoilSmelting(id + " Dust Smelting", tier, 8,
-                        inputs(stack(item(id + " Dust"), 1)), outputs(stack(item(id + " Ingot"), 1)));
+                        inputs(item(id + " Dust").getAmount(1)), outputs(item(id + " Ingot").getAmount(1)));
             }
         }
         if (material.hasFlag(PLATE)) {
             add(id + " Plate Forming", "Metal forming", station, processingTier,
-                    earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 4), 450,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Ingot"), 1)),
-                    outputs(stack(item(id + " Plate"), 1)));
+                    earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 4),
+                    starterOre || id.equals("Bronze") ? 100 : 450,
+                    tier.getMaximumParallel(), inputs(item(id + " Ingot").getAmount(1)),
+                    outputs(item(id + " Plate").getAmount(1)));
         }
         if (material.hasFlag(ROD)) {
             add(id + " Rod Turning", "Metal forming", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 4), 400,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Ingot"), 1)),
-                    outputs(stack(item(id + " Rod"), 2)));
+                    tier.getMaximumParallel(), inputs(item(id + " Ingot").getAmount(1)),
+                    outputs(item(id + " Rod").getAmount(2)));
         }
         if (material.hasFlag(GEAR)) {
             add(id + " Gear Cutting", "Precision parts", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 3), 550,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Plate"), 4)),
-                    outputs(stack(item(id + " Gear"), 1)));
+                    tier.getMaximumParallel(), inputs(item(id + " Plate").getAmount(4)),
+                    outputs(item(id + " Gear").getAmount(1)));
         }
         if (material.hasFlag(BOLT)) {
             add(id + " Bolt Cutting", "Fasteners", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 4), 300,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Rod"), 1)),
-                    outputs(stack(item(id + " Bolt"), 4)));
+                    tier.getMaximumParallel(), inputs(item(id + " Rod").getAmount(1)),
+                    outputs(item(id + " Bolt").getAmount(4)));
         }
         if (material.hasFlag(SCREW)) {
             add(id + " Screw Cutting", "Fasteners", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 4), 250,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Bolt"), 1)),
-                    outputs(stack(item(id + " Screw"), 2)));
+                    tier.getMaximumParallel(), inputs(item(id + " Bolt").getAmount(1)),
+                    outputs(item(id + " Screw").getAmount(2)));
         }
         if (material.hasFlag(ROTOR)) {
             add(id + " Rotor Assembly", "Precision parts", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 2), 800,
                     Math.max(1, tier.getMaximumParallel() / 2),
-                    inputs(stack(item(id + " Plate"), 4), stack(item(id + " Rod"), 4)),
-                    outputs(stack(item(id + " Rotor"), 1)));
+                    inputs(item(id + " Plate").getAmount(4), item(id + " Rod").getAmount(4)),
+                    outputs(item(id + " Rotor").getAmount(1)));
         }
         if (material.hasFlag(WIRE)) {
             add(id + " Wire Drawing", "Wire and cable", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 3), 450,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Ingot"), 1)),
-                    outputs(stack(item(id + " Wire"), 2)));
+                    tier.getMaximumParallel(), inputs(item(id + " Ingot").getAmount(1)),
+                    outputs(item(id + " Wire").getAmount(2)));
             add(id + " Fine Wire Drawing", "Wire and cable", station,
                     processingTier, earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 2), 500,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Wire"), 1)),
-                    outputs(stack(item(id + " Fine Wire"), 4)));
+                    tier.getMaximumParallel(), inputs(item(id + " Wire").getAmount(1)),
+                    outputs(item(id + " Fine Wire").getAmount(4)));
             add(id + " Foil Rolling", "Wire and cable", station, processingTier,
                     earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 3), 500,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Plate"), 1)),
-                    outputs(stack(item(id + " Foil"), 2)));
-            add(id + " Cable Insulation", "Wire and cable", station, processingTier,
-                    earlyEnergy(tier, station, processingTier.getVoltage().getVoltage() / 2), 400,
-                    tier.getMaximumParallel(), inputs(stack(item(id + " Wire"), 1), stack(RecipeCatalog.item("Rubber"), 1)),
-                    outputs(stack(item(id + " Cable"), 1)));
+                    tier.getMaximumParallel(), inputs(item(id + " Plate").getAmount(1)),
+                    outputs(item(id + " Foil").getAmount(2)));
+            Machine cableStation = id.equals("Copper") ? Machines.WIRE_MILL : station;
+            Progression.Tier cableTier = id.equals("Copper") ? Progression.Tier.LV : processingTier;
+            int cableYield = id.equals("Copper") ? 2 : 1;
+            add(id + " Cable Insulation", "Wire and cable", cableStation, cableTier,
+                    earlyEnergy(tier, cableStation, cableTier.getVoltage().getVoltage() / 2), 400,
+                    tier.getMaximumParallel(), inputs(item(id + " Wire").getAmount(1), RecipeCatalog.item("Rubber Sheet").getAmount(1)),
+                    outputs(item(id + " Cable").getAmount(cableYield)));
         }
     }
 
-    private static void registerAlloys() {
+    private void registerAlloys() {
         for (Map.Entry<String, String[]> alloy : ALLOY_INPUTS.entrySet()) {
+            boolean bronze = alloy.getKey().equals("Bronze");
             Material material = Materials.materialRegistry.get(alloy.getKey());
             if (material == null) throw new IllegalStateException("Missing alloy material " + alloy.getKey());
             Progression.Tier tier = Progression.getInstance().materialTier(alloy.getKey());
             Progression.Tier workTier = tier == Progression.Tier.ULV ? Progression.Tier.ULV : previousTier(tier);
             Machine machine = tier.ordinal() <= Progression.Tier.LV.ordinal()
                     ? Machines.FURNACE : stationForForms(workTier);
-            List<Stack> inputs = java.util.Arrays.stream(alloy.getValue())
-                    .map(name -> stack(RecipeCatalog.item(name), 1))
+            List<ItemStack> inputs = java.util.Arrays.stream(alloy.getValue())
+                    .map(name -> RecipeCatalog.item(name).getAmount(1))
                     .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
             for (String processInput : ALLOY_PROCESS_INPUTS.getOrDefault(alloy.getKey(), new String[0])) {
-                inputs.add(stack(RecipeCatalog.item(processInput), 1));
+                inputs.add(RecipeCatalog.item(processInput).getAmount(1));
             }
             add(alloy.getKey() + " Alloy Dust", "Alloy production", machine, workTier,
                     earlyEnergy(tier, machine, workTier.getVoltage().getVoltage() / 2),
-                    600L + tier.ordinal() * 150L, Math.max(1, tier.getMaximumParallel() / 2),
-                    inputs, outputs(stack(item(alloy.getKey() + " Dust"), 2)),
+                    bronze ? 120 : 600L + tier.ordinal() * 150L, Math.max(1, tier.getMaximumParallel() / 2),
+                    inputs, outputs(item(alloy.getKey() + " Dust").getAmount(bronze ? 4 : 2)),
                     alloyUnlock(alloy.getKey()));
             if (tier.ordinal() <= Progression.Tier.LV.ordinal()) {
                 add(alloy.getKey() + " Alloy Smelting", "Alloy production", Machines.FURNACE,
                         workTier, earlyEnergy(tier, Machines.FURNACE, workTier.getVoltage().getVoltage() / 2),
-                        800L + tier.ordinal() * 150L, 1,
-                        inputs(stack(item(alloy.getKey() + " Dust"), 2)),
-                        outputs(stack(item(alloy.getKey() + " Ingot"), 1)),
+                        bronze ? 140 : 800L + tier.ordinal() * 150L, 1,
+                        inputs(item(alloy.getKey() + " Dust").getAmount(bronze ? 4 : 2)),
+                        outputs(item(alloy.getKey() + " Ingot").getAmount(bronze ? 4 : 1)),
                         alloyUnlock(alloy.getKey()));
             } else {
                 addCoilSmelting(alloy.getKey() + " Alloy Smelting", tier,
                         workTier.getVoltage().getVoltage() / 2,
-                        inputs(stack(item(alloy.getKey() + " Dust"), 2)),
-                        outputs(stack(item(alloy.getKey() + " Ingot"), 1)),
+                        inputs(item(alloy.getKey() + " Dust").getAmount(2)),
+                        outputs(item(alloy.getKey() + " Ingot").getAmount(1)),
                         alloyUnlock(alloy.getKey()));
+            }
+            if (alloy.getKey().equals("Steel")) {
+                addBlastFurnaceSmelting("Steel EBF Batch", tier,
+                        inputs(item("Steel Dust").getAmount(2), RecipeCatalog.item("Coke").getAmount(1),
+                                RecipeCatalog.item("Limestone").getAmount(1)),
+                        outputs(item("Steel Ingot").getAmount(2), RecipeCatalog.item("Iron Slag").getAmount(1)), null);
             }
         }
     }
 
-    private static void addCoilSmelting(String id, Progression.Tier materialTier, long energy,
-                                        List<Stack> inputs, List<Stack> outputs) {
+    private void addBlastFurnaceSmelting(String id, Progression.Tier materialTier,
+                                         List<ItemStack> inputs, List<ItemStack> outputs,
+                                         String unlockKey) {
+        // The conventional furnace recipe remains the bootstrap; this powered batch
+        // is the steel-line upgrade once LV power and an EBF are commissioned.
+        Recipe.Builder builder = Recipe.builder(id).category("Smelting")
+                .realismTier(RealismTier.forProcess("Smelting", id, materialTier))
+                .machine(Machines.ELECTRIC_BLAST_FURNACE).tier(Progression.Tier.LV)
+                .energy(Recipe.euPerTick(Progression.Tier.LV))
+                .duration(800).parallel(1)
+                .coilTemperature(HeatingCoil.requiredTemperature(Progression.Tier.MV));
+        inputs.forEach(stack -> builder.input(stack.item().getAmount(stack.quantity())));
+        outputs.forEach(stack -> builder.output(stack.item().getAmount(stack.quantity())));
+        if (unlockKey != null) builder.unlock(unlockKey);
+        output.accept(builder.build());
+    }
+
+    private void addCoilSmelting(String id, Progression.Tier materialTier, long energy,
+                                        List<ItemStack> inputs, List<ItemStack> outputs) {
         addCoilSmelting(id, materialTier, energy, inputs, outputs, null);
     }
 
-    private static void addCoilSmelting(String id, Progression.Tier materialTier, long energy,
-                                        List<Stack> inputs, List<Stack> outputs, String unlockKey) {
+    private void addCoilSmelting(String id, Progression.Tier materialTier, long energy,
+                                        List<ItemStack> inputs, List<ItemStack> outputs, String unlockKey) {
         Progression.Tier workTier = previousTier(materialTier);
         int ticks = materialTier == Progression.Tier.UEV ? 2_000 : 500;
-        int powerTicks = Recipe.legacyPowerTicks(ticks);
         Recipe.Builder builder = Recipe.builder(id).category("Smelting")
                 .realismTier(RealismTier.forProcess("Smelting", id, materialTier))
                 .machine(Machines.ELECTRIC_BLAST_FURNACE).tier(workTier)
-                .energy(Recipe.euPerTickFromTotalEnergy(Math.max(1, energy), powerTicks))
+                .energy(Recipe.euPerTick(workTier))
                 .duration(ticks).parallel(2)
                 .coilTemperature(HeatingCoil.requiredTemperature(materialTier));
-        inputs.forEach(stack -> builder.input(stack.item(), stack.quantity()));
-        outputs.forEach(stack -> builder.output(stack.item(), stack.quantity()));
+        inputs.forEach(stack -> builder.input(stack.item().getAmount(stack.quantity())));
+        outputs.forEach(stack -> builder.output(stack.item().getAmount(stack.quantity())));
         if (unlockKey != null) builder.unlock(unlockKey);
-        RecipeRegistry.register(builder.build());
-        RecipeCatalog.record("Smelting");
+        output.accept(builder.build());
     }
 
     private static Progression.Tier previousTier(Progression.Tier tier) {
@@ -274,30 +310,28 @@ public final class MaterialRecipes {
         };
     }
 
-    private static void add(String id, String category, Machine machine, Progression.Tier tier, long energy,
-                            long durationTicks, int parallel, List<Stack> inputs, List<Stack> outputs) {
+    private void add(String id, String category, Machine machine, Progression.Tier tier, long energy,
+                            long durationTicks, int parallel, List<ItemStack> inputs, List<ItemStack> outputs) {
         add(id, category, machine, tier, energy, durationTicks, parallel, inputs, outputs, null);
     }
 
-    private static void add(String id, String category, Machine machine, Progression.Tier tier, long energy,
-                            long durationTicks, int parallel, List<Stack> inputs, List<Stack> outputs,
+    private void add(String id, String category, Machine machine, Progression.Tier tier, long energy,
+                            long durationTicks, int parallel, List<ItemStack> inputs, List<ItemStack> outputs,
                             String unlockKey) {
         int ticks = Recipe.durationTicks(durationTicks);
         Recipe.Builder builder = Recipe.builder(id).category(category)
                 .realismTier(RealismTier.forProcess(category, id, tier)).machine(machine).tier(tier)
-                .energy(Recipe.euPerTickFromTotalEnergy(Math.max(0, energy),
-                        Recipe.legacyPowerTicks(durationTicks)))
+                .energy(Recipe.euPerTick(tier))
                 .duration(ticks).parallel(parallel);
-        inputs.forEach(stack -> builder.input(stack.item(), stack.quantity()));
-        outputs.forEach(stack -> builder.output(stack.item(), stack.quantity()));
+        inputs.forEach(stack -> builder.input(stack.item().getAmount(stack.quantity())));
+        outputs.forEach(stack -> builder.output(stack.item().getAmount(stack.quantity())));
         if (unlockKey != null) builder.unlock(unlockKey);
-        RecipeRegistry.register(builder.build());
-        RecipeCatalog.record(category);
+        output.accept(builder.build());
     }
 
     private static String alloyUnlock(String id) {
         return switch (id) {
-            case "Osmiridium", "Ruridit" -> "chemistry.platinum.intermetallics";
+            case "Osmiridium", "Ruridit", "Rhodium-Plated Palladium" -> "chemistry.platinum.intermetallics";
             case "Naquadah Alloy" -> "chemistry.naquadah.enriched";
             case "Infinity" -> "chemistry.naquadah.advanced";
             default -> null;

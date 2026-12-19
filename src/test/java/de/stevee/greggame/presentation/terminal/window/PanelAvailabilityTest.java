@@ -14,19 +14,31 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PanelAvailabilityTest {
     @Test
-    void autoCraftingVisibilityRequiresTheActualTitaniumPatternMatrixItem() {
+    void autoCraftingVisibilityRequiresHvAndTheActualTitaniumPatternMatrixItem() {
         ContentBootstrap.initialize();
         int originalQuantity = Items.TitaniumPatternMatrix.getQuantity();
         var originalQuestState = QuestService.getInstance().snapshot();
+        var storage = Machines.ENERGY_STORAGE.entrySet().stream()
+                .collect(java.util.stream.Collectors.toMap(java.util.Map.Entry::getKey,
+                        entry -> entry.getValue().getCount()));
+        var generator = Machines.GENERATORS.get(Progression.Tier.HV);
+        int originalGenerator = generator.getCount();
+        long originalEnergy = Energy.getStored();
         try {
-            Items.TitaniumPatternMatrix.restoreQuantity(1);
+            Machines.ENERGY_STORAGE.values().forEach(machine -> machine.setCount(0));
             QuestService.getInstance().restore(QuestTestState.withMatrixUnlocked());
-            Items.TitaniumPatternMatrix.restoreQuantity(0);
+            Items.TitaniumPatternMatrix.restoreQuantity(1);
             assertFalse(PanelAvailability.isAvailable(Section.AUTOCRAFT));
 
-            Items.TitaniumPatternMatrix.restoreQuantity(1);
+            generator.setCount(1);
+            Machines.ENERGY_STORAGE.get(Progression.Tier.HV).setCount(1);
             assertTrue(PanelAvailability.isAvailable(Section.AUTOCRAFT));
+            Items.TitaniumPatternMatrix.restoreQuantity(0);
+            assertFalse(PanelAvailability.isAvailable(Section.AUTOCRAFT));
         } finally {
+            generator.setCount(originalGenerator);
+            storage.forEach((tier, count) -> Machines.ENERGY_STORAGE.get(tier).setCount(count));
+            Energy.setStored(originalEnergy);
             Items.TitaniumPatternMatrix.restoreQuantity(originalQuantity);
             QuestService.getInstance().restore(originalQuestState);
         }

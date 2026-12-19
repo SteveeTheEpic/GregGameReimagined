@@ -4,14 +4,13 @@ import com.googlecode.lanterna.gui2.ActionListBox;
 import com.googlecode.lanterna.gui2.Interactable;
 import com.googlecode.lanterna.input.KeyStroke;
 import com.googlecode.lanterna.input.MouseAction;
-import com.googlecode.lanterna.input.MouseActionType;
 import com.googlecode.lanterna.TerminalPosition;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class HoverActionListBox extends ActionListBox {
-    List<Listener> listeners = new ArrayList<>();
+    private final List<Listener> listeners = new ArrayList<>();
 
     @Override
     public Interactable.Result handleKeyStroke(KeyStroke keyStroke) {
@@ -20,11 +19,7 @@ public class HoverActionListBox extends ActionListBox {
         Interactable.Result result = super.handleKeyStroke(keyStroke);
         int newIndex = getSelectedIndex();
 
-        if (newIndex != oldIndex) {
-            for (Listener listener : listeners) {
-                listener.onIndexChange(newIndex);
-            }
-        }
+        if (newIndex != oldIndex) notifySelection(newIndex);
 
         return result;
     }
@@ -33,25 +28,14 @@ public class HoverActionListBox extends ActionListBox {
         listeners.add(listener);
     }
 
-    public void removeListener(Listener listener) {
-        listeners.remove(listener);
-    }
-
     public boolean containsGlobalPosition(TerminalPosition position) {
-        TerminalPosition origin = getGlobalPosition();
-        var size = getSize();
-        return origin != null && position.getColumn() >= origin.getColumn()
-                && position.getRow() >= origin.getRow()
-                && position.getColumn() < origin.getColumn() + size.getColumns()
-                && position.getRow() < origin.getRow() + size.getRows();
+        return MouseHitTest.contains(this, position);
     }
 
     public boolean selectByMouse(MouseAction action) {
-        if (!containsGlobalPosition(action.getPosition()) || getItemCount() == 0) return false;
         int oldIndex = getSelectedIndex();
-        int index = getIndexByMouseAction(new MouseAction(MouseActionType.CLICK_DOWN,
-                action.getButton(), action.getPosition()));
-        if (index < 0 || index >= getItemCount()) return false;
+        int index = MouseHitTest.rowAt(this, action.getPosition(), scrollOffset);
+        if (index < 0) return false;
         takeFocus();
         setSelectedIndex(index);
         if (oldIndex != index) notifySelection(index);

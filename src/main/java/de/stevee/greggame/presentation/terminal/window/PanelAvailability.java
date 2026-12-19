@@ -1,6 +1,7 @@
 package de.stevee.greggame.presentation.terminal.window;
 
 import de.stevee.greggame.domain.crafting.autocrafting.AutoCraftingService;
+import de.stevee.greggame.domain.crafting.autocrafting.AutomationVisibility;
 import de.stevee.greggame.domain.energy.Energy;
 import de.stevee.greggame.domain.machine.MachineRegistry;
 import de.stevee.greggame.domain.progression.Progression;
@@ -31,7 +32,10 @@ public final class PanelAvailability {
         requirements.put(Section.CRAFT, () -> Status.AVAILABLE);
         requirements.put(Section.INVENTORY, () -> Status.AVAILABLE);
         requirements.put(Section.SAVES, () -> Status.AVAILABLE);
+        requirements.put(Section.SETTINGS, () -> Status.AVAILABLE);
         requirements.put(Section.QUIT, () -> Status.AVAILABLE);
+        requirements.put(Section.PRODUCTION, () -> MachineRegistry.allInstances().isEmpty()
+                ? Status.HIDDEN : Status.AVAILABLE);
         requirements.put(Section.PROCESS, () -> Status.AVAILABLE);
         requirements.put(Section.ENERGY, () -> {
             if (!QuestService.getInstance().hasUnlock("energy.grid")) return Status.HIDDEN;
@@ -40,7 +44,8 @@ public final class PanelAvailability {
         });
         requirements.put(Section.MACHINES, () -> MachineRegistry.all().isEmpty()
                 ? Status.HIDDEN : Status.AVAILABLE);
-        requirements.put(Section.AUTOCRAFT, () -> AutoCraftingService.getInstance().isUnlocked()
+        requirements.put(Section.AUTOCRAFT, () -> AutomationVisibility.isDiscovered()
+                && AutoCraftingService.getInstance().isUnlocked()
                 ? Status.AVAILABLE : Status.HIDDEN);
         return Map.copyOf(requirements);
     }

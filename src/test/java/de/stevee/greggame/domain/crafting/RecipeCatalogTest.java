@@ -1,5 +1,6 @@
 package de.stevee.greggame.domain.crafting;
 
+import de.stevee.greggame.application.service.GameMessages;
 import de.stevee.greggame.domain.progression.Progression;
 import de.stevee.greggame.domain.progression.Progression.Tier;
 import de.stevee.greggame.domain.machine.Machines;
@@ -25,6 +26,52 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RecipeCatalogTest {
+    @Test
+    void specialistPlantsHaveConstructionRecipesAndFormTheirRequiredLayouts() {
+        assertEquals(java.util.EnumSet.allOf(Tier.class), Machines.TIER_PLANTS.keySet());
+        assertEquals(java.util.EnumSet.allOf(Tier.class), Machines.TIER_WORKSHOPS.keySet());
+        Machines.TIER_PLANTS.forEach((tier, machine) ->
+                assertEquals(tier.getVoltage(), machine.getVoltageTier(), machine.id()));
+        Machines.TIER_WORKSHOPS.forEach((tier, machine) -> {
+            assertEquals(tier.getVoltage(), machine.getVoltageTier(), machine.id());
+            assertTrue(MachineCatalog.supportedRecipes(machine).stream()
+                    .filter(recipe -> recipe.machine() == machine && recipe.voltage() == tier.getVoltage())
+                    .count() >= 2, machine.id());
+        });
+        var plants = new java.util.ArrayList<>(Machines.TIER_PLANTS.values());
+        plants.addAll(Machines.TIER_WORKSHOPS.values());
+        plants.addAll(List.of(Machines.COKE_STEAM_PLANT, Machines.ORE_RECOVERY_WORKS,
+                Machines.FRACTIONATION_WORKS, Machines.WAFER_FABRICATION_SUITE,
+                Machines.VACUUM_QUENCH_CHAMBER, Machines.COMPOUND_FORMING_PRESS));
+        for (Machine definition : plants) {
+            assertNotNull(MachineCatalog.constructionRecipe(definition), definition.id());
+            assertTrue(MachineCatalog.supportedRecipes(definition).stream()
+                    .anyMatch(recipe -> recipe.machine() == definition), definition.id());
+            int count = definition.getCount();
+            try {
+                definition.setCount(count + 1);
+                Machine instance = definition.getOwnedInstances().getLast();
+                assertFalse(instance.isFormed(), definition.id());
+                var formed = instance.getAssembly().configureStandard();
+                assertTrue(formed.formed(), () -> definition.id() + " " + formed.diagnostics());
+            } finally {
+                definition.setCount(count);
+            }
+        }
+    }
+
+    @Test
+    void voltageCasingsUseTheirRegisteredGtnhMaterials() {
+        for (Progression.Tier tier : Progression.Tier.values()) {
+            Recipe recipe = RecipeRegistry.get(tier.name() + " Casing");
+            assertTrue(recipe.itemInputs().containsKey(Items.find(tier.getCasingMaterial() + " Plate")), tier.name());
+            assertTrue(recipe.itemOutputs().containsKey(Progression.getInstance().casing(tier)), tier.name());
+        }
+        assertTrue(RecipeRegistry.get("UXV Casing").itemInputs().containsKey(Items.MAGMATTER_PLATE));
+        assertTrue(RecipeRegistry.get("Titanium Chassis Batch").itemOutputs().containsKey(Items.EV_CASING));
+        assertTrue(RecipeRegistry.get("Tungstensteel Chassis Batch").itemOutputs().containsKey(Items.IV_CASING));
+    }
+
     @Test
     void registersLargeValidatedRecipeSetAndCompleteTierParts() {
         assertTrue(RecipeRegistry.byId().size() >= 200, "Expected a substantial integrated recipe database");
@@ -176,6 +223,8 @@ class RecipeCatalogTest {
         int previousOre = titaniumOre.getQuantity();
         int previousMvTool = mvTool.getQuantity();
         int previousHvTool = hvTool.getQuantity();
+        var notices = new java.util.ArrayList<String>();
+        GameMessages.setListener(notices::add, false);
         try {
             assertEquals(Progression.Tier.MV.ordinal(), titaniumOre.requiredTier);
             assertTrue(hvToolRecipe.getIngredients().containsKey(Items.find("Titanium Plate")));
@@ -188,7 +237,9 @@ class RecipeCatalogTest {
             titaniumOre.farm();
             assertEquals(1, titaniumOre.getQuantity(),
                     "MV tool access to titanium breaks the pre-HV-tool material loop");
+            assertTrue(notices.isEmpty(), "Farming success should be silent when disabled");
         } finally {
+            GameMessages.setListener(message -> { });
             titaniumOre.restoreQuantity(previousOre);
             mvTool.restoreQuantity(previousMvTool);
             hvTool.restoreQuantity(previousHvTool);

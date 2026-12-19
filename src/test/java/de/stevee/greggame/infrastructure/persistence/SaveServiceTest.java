@@ -1,5 +1,6 @@
 package de.stevee.greggame.infrastructure.persistence;
 
+import de.stevee.greggame.application.service.PlayerActions;
 
 
 import de.stevee.greggame.domain.progression.Progression;
@@ -11,14 +12,22 @@ import de.stevee.greggame.domain.crafting.autocrafting.AutoCraftingService;
 import de.stevee.greggame.domain.crafting.autocrafting.CraftingPattern;
 import de.stevee.greggame.domain.energy.Energy;
 import de.stevee.greggame.domain.fluid.Fluids;
+import de.stevee.greggame.domain.item.AutoFarming;
 import de.stevee.greggame.domain.item.Item;
 import de.stevee.greggame.domain.item.Items;
 import de.stevee.greggame.domain.item.Tool;
 import de.stevee.greggame.domain.inventory.InventoryPins;
 import de.stevee.greggame.domain.crafting.modifier.SpeedModifier;
 import de.stevee.greggame.domain.machine.Machine;
+import de.stevee.greggame.domain.machine.MachineCatalog;
 import de.stevee.greggame.domain.machine.MachineGroups;
+import de.stevee.greggame.domain.machine.MachineRegistry;
 import de.stevee.greggame.domain.machine.Machines;
+import de.stevee.greggame.domain.machine.PassiveProcessing;
+import de.stevee.greggame.domain.machine.SteamSupply;
+import de.stevee.greggame.domain.machine.NanochipComplex;
+import de.stevee.greggame.domain.machine.NanochipComplex.Command;
+import de.stevee.greggame.domain.machine.NanochipModule;
 import de.stevee.greggame.domain.machine.HeatingCoil;
 import de.stevee.greggame.domain.machine.structure.MachinePart;
 import de.stevee.greggame.application.service.HeatingCoilService;
@@ -27,6 +36,8 @@ import de.stevee.greggame.domain.process.ProcessManager;
 import de.stevee.greggame.domain.process.ProcessState;
 import de.stevee.greggame.application.service.TutorialService;
 import de.stevee.greggame.domain.quest.QuestService;
+import de.stevee.greggame.domain.quest.StoryArchive;
+import de.stevee.greggame.domain.quest.Achievements;
 import de.stevee.greggame.domain.quest.QuestTestState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,18 +45,591 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Properties;
 import java.util.Map;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SaveServiceTest {
     @TempDir Path temporaryDirectory;
+
+    @Test
+    void steamWorkshopBuildsTheFirstTurbineWithoutEuAndItsPipeSurvivesReload() throws Exception {
+        ContentBootstrap.initialize();
+        SaveService saves = new SaveService(temporaryDirectory);
+        saves.create("before-steam");
+        var processes = ProcessManager.getInstance();
+        try {
+            Energy.setStored(0);
+            Energy.restoreGeneratorTicks(Map.of());
+            QuestService.getInstance().restore(QuestTestState.through("main.metals"));
+            Machines.BOILER.setCount(0);
+            Machines.BOILER.setCount(2);
+            Machines.STEAM_WORKSHOP.setCount(0);
+            Machines.STEAM_WORKSHOP.setCount(1);
+            var turbine = Machines.GENERATORS.get(Progression.Tier.ULV);
+            turbine.setCount(0);
+            var boiler = Machines.BOILER.getOwnedInstances().getFirst();
+            var otherBoiler = Machines.BOILER.getOwnedInstances().getLast();
+            var workshop = Machines.STEAM_WORKSHOP.getOwnedInstances().getFirst();
+            var crush = RecipeRegistry.get("Steam Iron Ore Crushing");
+            var balance = RecipeRegistry.get("Steam Turbine Rotor Balancing");
+            var generateSteam = RecipeRegistry.get("Boiler Steam Generation");
+            otherBoiler.getFluidTank().add(Fluids.STEAM, 4_000);
+            Items.IRON_ORE.restoreQuantity(1);
+            Items.IRON_DUST.restoreQuantity(0);
+            SteamSupply.connect(workshop, boiler);
+            for (int tick = 0; tick < 10; tick++) PassiveProcessing.tick();
+            assertFalse(crush.getPlan(workshop, 1).craftable());
+            assertEquals(4_000, otherBoiler.getFluidTank().quantity(Fluids.STEAM));
+            assertTrue(SteamSupply.status(workshop).contains("boiler has no steam"));
+
+            Items.Coal.restoreQuantity(3);
+            boiler.getFluidTank().add(Fluids.WATER, 3_000);
+            GameProcess burn = generateSteam.startOnMachineExactly(boiler, 1);
+            processes.tick(burn.getDurationTicks());
+            for (int tick = 0; tick < 5; tick++) PassiveProcessing.tick();
+            assertEquals(500, workshop.getFluidTank().quantity(Fluids.STEAM));
+            for (int tick = 0; tick < 35; tick++) PassiveProcessing.tick();
+            assertEquals(4_000, workshop.getFluidTank().quantity(Fluids.STEAM));
+            assertEquals(0, boiler.getFluidTank().quantity(Fluids.STEAM));
+
+            GameProcess crushing = crush.startOnMachineExactly(workshop, 1);
+            processes.tick(crushing.getDurationTicks());
+            assertEquals(2, Items.IRON_DUST.getQuantity());
+            assertTrue(balance.isProgressionUnlocked());
+            var buildTurbine = RecipeRegistry.get(turbine.id());
+            buildTurbine.itemInputs().forEach(Item::restoreQuantity);
+            Items.STEAM_TURBINE_ROTOR.restoreQuantity(0);
+            balance.itemInputs().forEach(Item::restoreQuantity);
+            GameProcess rotor = balance.startOnMachineExactly(workshop, 1);
+            processes.tick(rotor.getDurationTicks());
+            GameProcess building = buildTurbine.start(1);
+            assertNotNull(building);
+            processes.tick(building.getDurationTicks());
+            assertEquals(0, Energy.getStored());
+            assertEquals(1, turbine.getCount());
+            var generator = turbine.getOwnedInstances().getFirst();
+
+            SteamSupply.connect(workshop, null);
+            SteamSupply.connect(generator, boiler);
+            for (int batch = 0; batch < 2; batch++) {
+                var steam = generateSteam.startOnMachineExactly(boiler, 1);
+                processes.tick(steam.getDurationTicks());
+            }
+            for (int tick = 0; tick < 80; tick++) PassiveProcessing.tick();
+            Energy.tick();
+            assertTrue(Energy.getStored() > 0);
+            saves.create("steam-line");
+
+            String boilerId = boiler.id();
+            String generatorId = generator.id();
+            SteamSupply.connect(generator, null);
+            saves.load("steam-line");
+            assertEquals(boilerId, MachineRegistry.instanceById(generatorId).getSteamSourceId());
+        } finally {
+            processes.cancelAll();
+            saves.load("before-steam");
+        }
+    }
+
+    @Test
+    void offlineProductionUsesFuelAndFarmCapacityAndIsCommittedOnlyOnce() throws Exception {
+        Instant savedAt = Instant.parse("2026-01-01T00:00:00Z");
+        var original = new SaveService(temporaryDirectory.resolve("original"));
+        original.create("before");
+        int woodCapacity = Items.Wood.getCapacity();
+        try {
+            AutoFarming.restore(Map.of());
+            Items.Omnitool.restoreQuantity(1);
+            Items.Wood.restoreQuantity(0);
+            Items.Wood.setCapacity(3);
+            AutoFarming.setActive(Items.Wood, true);
+            var generator = Machines.GENERATORS.get(Progression.Tier.ULV);
+            generator.setCount(1);
+            generator.getOwnedInstance(1).getFluidTank().restore(Map.of(Fluids.STEAM.id(), 8_000L));
+            Energy.setCapacity(10_000);
+            Energy.setStored(0);
+            Energy.restoreGeneratorTicks(Map.of());
+            var writer = new SaveService(temporaryDirectory, ignored -> { }, System::nanoTime,
+                    () -> savedAt);
+            writer.create("offline");
+
+            Instant reopenTime = savedAt.plusSeconds(10);
+            var failing = new SaveService(temporaryDirectory, stage -> {
+                if (stage == SaveService.SaveStage.COMMIT_RECORD_MOVE) throw new IOException("Interrupted commit");
+            }, System::nanoTime, () -> reopenTime);
+            assertThrows(IOException.class, () -> failing.load("offline"));
+            assertEquals(0, Items.Wood.getQuantity());
+            assertEquals(0, Energy.getStored());
+            assertEquals(savedAt, writer.listSlots().getFirst().savedAt());
+
+            var reopened = new SaveService(temporaryDirectory, ignored -> { }, System::nanoTime, () -> reopenTime);
+            var result = reopened.loadLatestOrInitialize().offline();
+            assertEquals(10_000, result.simulatedMillis());
+            assertTrue(result.gains().contains("Wood"));
+            assertEquals(3, Items.Wood.getQuantity());
+            assertEquals(1_600, Energy.getStored());
+            assertEquals(0, generator.getOwnedInstance(1).getFluidTank().quantity(Fluids.STEAM));
+            assertEquals(800, Energy.snapshotGeneratorTicks().get(generator.getOwnedInstance(1).id()));
+            assertEquals(reopenTime, reopened.getLastSavedAt());
+
+            var secondOpen = new SaveService(temporaryDirectory, ignored -> { }, System::nanoTime, () -> reopenTime);
+            assertFalse(secondOpen.load("offline").offline().applied());
+            assertEquals(1_600, Energy.getStored());
+            assertEquals(3, Items.Wood.getQuantity());
+        } finally {
+            Items.Wood.setCapacity(woodCapacity);
+            original.load("before");
+        }
+    }
+
+    @Test
+    void resumingAnInMemoryWorldConsumesItsPauseIntervalOnce() throws Exception {
+        var original = new SaveService(temporaryDirectory.resolve("original"));
+        original.create("before");
+        try {
+            var now = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
+            var saves = new SaveService(temporaryDirectory, ignored -> { }, System::nanoTime, now::get);
+            AutoFarming.restore(Map.of());
+            Items.Omnitool.restoreQuantity(1);
+            Items.Wood.restoreQuantity(0);
+            AutoFarming.setActive(Items.Wood, true);
+            saves.create("resume");
+            saves.markPaused();
+            now.set(now.get().minusSeconds(1));
+            assertFalse(saves.resumeOffline().applied(), "Clock changes never grant negative time");
+            saves.markPaused();
+            now.set(now.get().plusSeconds(6));
+            assertEquals(6_000, saves.resumeOffline().simulatedMillis());
+            assertTrue(Items.Wood.getQuantity() >= 6);
+            assertFalse(saves.resumeOffline().applied());
+        } finally {
+            original.load("before");
+        }
+    }
+
+    @Test
+    void orbitalMiningProvidesTheSurveyDataForStellarProduction() throws Exception {
+        ContentBootstrap.initialize();
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        var processes = ProcessManager.getInstance();
+        try {
+            saves.openDeveloperSave();
+            var elevator = Machines.SPACE_ELEVATOR.getOwnedInstance(1);
+            var eye = Machines.EYE_OF_HARMONY.getOwnedInstance(1);
+            var survey = RecipeRegistry.get("UIV Resource Extraction");
+            var stellar = RecipeRegistry.get("UMV Resource Extraction");
+            var construction = RecipeRegistry.get(Machines.EYE_OF_HARMONY.id());
+            Items.ORBITAL_SURVEY_DATA.restoreQuantity(0);
+            Items.IRON_ORE.restoreQuantity(0);
+            Items.COPPER_ORE.restoreQuantity(0);
+            Items.IRON_INGOT.restoreQuantity(0);
+            Items.COPPER_INGOT.restoreQuantity(0);
+            Items.FOUNDRY_STOCK.restoreQuantity(0);
+            assertFalse(construction.getPlan(1).craftable());
+            assertFalse(survey.getPlan(elevator, 1).craftable(), "UIV survey needs a hatch upgrade");
+            elevator.setEnergyHatchTier(Energy.VF.UIV);
+            var initialFuel = elevator.getFluidTank().quantity(Fluids.HYDROGEN_PLASMA);
+            for (int i = 0; i < 2; i++) {
+                var process = survey.startOnMachineExactly(elevator, 1);
+                processes.tick(process.getDurationTicks());
+                assertEquals(ProcessState.COMPLETED, process.getState());
+            }
+            assertEquals(4, Items.ORBITAL_SURVEY_DATA.getQuantity());
+            assertEquals(initialFuel - 2_500, elevator.getFluidTank().quantity(Fluids.HYDROGEN_PLASMA));
+            assertEquals(400_000, Items.IRON_ORE.getQuantity());
+            assertEquals(100_000, Items.COPPER_ORE.getQuantity());
+            assertFalse(construction.getPlan(1).craftable(), "Survey data alone cannot pay the construction costs");
+            var furnace = Machines.ELECTRIC_BLAST_FURNACE.getOwnedInstance(1);
+            var bulkIron = RecipeRegistry.get("Bulk Iron Ore Smelting");
+            assertFalse(bulkIron.getPlan(furnace, 1).craftable(), "Bulk smelting needs a UV hatch");
+            furnace.setEnergyHatchTier(Energy.VF.UV);
+            var smeltingPlan = bulkIron.getPlan(furnace, Long.MAX_VALUE);
+            assertTrue(smeltingPlan.craftable(), smeltingPlan.reason());
+            assertEquals(100_000L * smeltingPlan.parallel(), smeltingPlan.inputs().get(Items.IRON_ORE).longValue());
+            for (String id : List.of("Bulk Iron Ore Smelting", "Bulk Copper Ore Smelting")) {
+                var refining = RecipeRegistry.get(id).startOnMachineExactly(furnace, 1);
+                processes.tick(refining.getDurationTicks());
+                assertEquals(ProcessState.COMPLETED, refining.getState());
+            }
+            assertEquals(100_000, Items.IRON_INGOT.getQuantity());
+            assertEquals(25_000, Items.COPPER_INGOT.getQuantity());
+            assertFalse(construction.getPlan(1).craftable(), "Smelted ingots must be packed into Foundry Stock");
+            var stockRecipe = RecipeRegistry.get(Items.FOUNDRY_STOCK.id());
+            var workstation = Machines.EVENT_HORIZON_FORGE.getOwnedInstance(1);
+            Machines.NANO_FORGE.setCount(0);
+            Items.CARBON_NANITES.restoreQuantity(0);
+            workstation.getFluidTank().restore(Map.of(Fluids.HYDROGEN_PLASMA.id(), 1_000L));
+            var synthesis = RecipeRegistry.get("UU-Matter Synthesis").startOnMachineExactly(workstation, 1);
+            processes.tick(synthesis.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, synthesis.getState());
+            var forgeRecipe = RecipeRegistry.get(Machines.NANO_FORGE.id());
+            assertFalse(forgeRecipe.getPlan(workstation, 1).craftable(), "Nano Forge construction needs Carbon Nanites");
+            var seedRecipe = RecipeRegistry.get("Carbon Nanite Seed Assembly");
+            for (int batch = 0; batch < 2; batch++) {
+                var assembly = seedRecipe.startOnMachineExactly(workstation, 1);
+                processes.tick(assembly.getDurationTicks());
+                assertEquals(ProcessState.COMPLETED, assembly.getState());
+            }
+            var forgeConstruction = forgeRecipe.startOnMachineExactly(workstation, 1);
+            processes.tick(forgeConstruction.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, forgeConstruction.getState());
+            var nanoForge = Machines.NANO_FORGE.getOwnedInstance(1);
+            PlayerActions.applyStandardAssembly(nanoForge);
+            PlayerActions.transferFluid(workstation, nanoForge, Fluids.UU_MATTER, 6_000);
+            var carbonRecipe = RecipeRegistry.get(Items.CARBON_NANITES.id());
+            var carbonBatch = carbonRecipe.startOnMachineExactly(nanoForge, 1);
+            processes.tick(carbonBatch.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, carbonBatch.getState());
+            var naniteRecipe = RecipeRegistry.get(Items.IRON_COPPER_FABRICATOR_NANITES.id());
+            Items.IRON_COPPER_FABRICATOR_NANITES.restoreQuantity(0);
+            var naniteBatch = naniteRecipe.startOnMachineExactly(nanoForge, 1);
+            processes.tick(naniteBatch.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, naniteBatch.getState());
+            assertEquals(8, Items.IRON_COPPER_FABRICATOR_NANITES.getQuantity());
+            assertFalse(construction.getPlan(1).craftable(), "Fabricator Nanites cannot pay the bulk stock cost");
+            assertEquals(100_000, Items.IRON_INGOT.getQuantity());
+            assertEquals(25_000, Items.COPPER_INGOT.getQuantity());
+            for (int batch = 0; batch < 20; batch++) {
+                var fabrication = stockRecipe.startOnMachineExactly(workstation, 1);
+                processes.tick(fabrication.getDurationTicks());
+                assertEquals(ProcessState.COMPLETED, fabrication.getState());
+            }
+            assertEquals(20, Items.FOUNDRY_STOCK.getQuantity());
+            var constructionPlan = construction.getPlan(1);
+            assertTrue(constructionPlan.craftable(), constructionPlan.reason());
+            var buildEye = construction.startOnMachineExactly(constructionPlan.machine(), 1);
+            processes.tick(buildEye.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, buildEye.getState());
+            assertEquals(0, Items.IRON_INGOT.getQuantity());
+            assertEquals(0, Items.COPPER_INGOT.getQuantity());
+            assertEquals(0, Items.FOUNDRY_STOCK.getQuantity());
+            assertFalse(stellar.matchesMachine(elevator));
+            var earlierStock = Items.SPACETIME_DUST.getQuantity();
+            var simulation = stellar.startOnMachineExactly(eye, 1);
+            processes.tick(simulation.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, simulation.getState());
+            assertEquals(earlierStock + 4_000, Items.SPACETIME_DUST.getQuantity());
+            var terrestrial = RecipeRegistry.get("Terrestrial Resource Simulation");
+            var oreBatch = terrestrial.startOnMachineExactly(eye, 1);
+            processes.tick(oreBatch.getDurationTicks());
+            assertEquals(ProcessState.COMPLETED, oreBatch.getState());
+            assertEquals(800_000, Items.IRON_ORE.getQuantity());
+            assertEquals(200_000, Items.COPPER_ORE.getQuantity());
+        } finally {
+            processes.cancelAll();
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void movedOrbitalAndNanoForgeRepeatSelectionsDoNotInvalidateAWorldSave() throws Exception {
+        ContentBootstrap.initialize();
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        try {
+            saves.openDeveloperSave();
+            var legacy = MachineRegistry.get("Large " + Machines.EXOTIC_MATTER_ASSEMBLER.id());
+            legacy.getOwnedInstance(1).setCustomName("Legacy extractor");
+            Machines.NANO_FORGE.getOwnedInstance(1).setCustomName("Legacy Nano Forge");
+            Items.FOUNDRY_STOCK.restoreQuantity(37);
+            Items.SILICON_WAFER_SINGULARITY.restoreQuantity(11);
+            var xml = new Properties();
+            xml.loadFromXML(new java.io.ByteArrayInputStream(saves.exportNetworkSnapshot()));
+            String key = xml.stringPropertyNames().stream().filter(candidate -> candidate.endsWith(".customName")
+                    && xml.getProperty(candidate).equals("Legacy extractor")).findFirst().orElseThrow();
+            xml.setProperty(key.substring(0, key.length() - "customName".length()) + "repeatRecipe",
+                    "UEV Resource Extraction");
+            String forgeKey = xml.stringPropertyNames().stream().filter(candidate -> candidate.endsWith(".customName")
+                    && xml.getProperty(candidate).equals("Legacy Nano Forge")).findFirst().orElseThrow();
+            String repeatKey = forgeKey.substring(0, forgeKey.length() - "customName".length()) + "repeatRecipe";
+            for (String movedRecipe : List.of("Iron-Copper Nanite Swarm", "Bulk Foundry Nanite Fabrication",
+                    "Phase-Locked Silicon Nanites", "Self-Winding Copper Nanites", "Magmatter Plate Singularity")) {
+                xml.setProperty(repeatKey, movedRecipe);
+                var payload = new java.io.ByteArrayOutputStream();
+                xml.storeToXML(payload, null);
+                saves.applyNetworkSnapshot(payload.toByteArray());
+                assertEquals("Legacy extractor", legacy.getOwnedInstance(1).getCustomName());
+                assertTrue(legacy.getOwnedInstance(1).getRepeatRecipeId().isEmpty());
+                assertTrue(Machines.NANO_FORGE.getOwnedInstance(1).getRepeatRecipeId().isEmpty(), movedRecipe);
+                assertEquals(37, Items.FOUNDRY_STOCK.getQuantity());
+                assertEquals(11, Items.SILICON_WAFER_SINGULARITY.getQuantity());
+            }
+        } finally {
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void nanochipRoutesAndBuffersSurviveReloadAndOpticalNeedsTwoWaterGrades() throws Exception {
+        ContentBootstrap.initialize();
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        try {
+            saves.openDeveloperSave();
+            var machine = Machines.NANOCHIP_ASSEMBLY_COMPLEX.getOwnedInstance(1);
+            var complex = machine.nanochip();
+            int slot = 0;
+            for (var module : NanochipComplex.PRIMITIVE_LINE) complex.command(Command.INSTALL, module.name(), slot++);
+            int matrix = slot - 1;
+            int before = Items.ULV_CIRCUIT.getQuantity();
+            complex.command(Command.INPUT, "15", matrix);
+            complex.command(Command.TOGGLE_ALL, "", 1);
+            tickNanochip(200);
+            assertEquals(before, Items.ULV_CIRCUIT.getQuantity());
+            assertFalse(complex.vacuumLines().isEmpty());
+            complex.command(Command.INPUT, "6", matrix);
+            tickNanochip(150);
+            assertTrue(Items.ULV_CIRCUIT.getQuantity() > before);
+            String snapshot = complex.encode();
+            saves.save(SaveService.DEVELOPER_SLOT);
+            saves.load(SaveService.DEVELOPER_SLOT);
+            machine = Machines.NANOCHIP_ASSEMBLY_COMPLEX.getOwnedInstance(1);
+            complex = machine.nanochip();
+            assertEquals(snapshot, complex.encode());
+
+            complex.command(Command.TOGGLE_ALL, "", 0);
+            complex.command(Command.CIRCUIT, "UV", 0);
+            complex.command(Command.REMOVE, "", 4);
+            complex.command(Command.REMOVE, "", 5);
+            complex.command(Command.INSTALL, NanochipModule.STRAND.name(), 4);
+            complex.command(Command.INSTALL, NanochipModule.OPTICAL.name(), 5);
+            machine.getFluidTank().restore(Map.of(Fluids.PURIFIED_WATER_3.id(), 24_000L));
+            int opticalCircuits = Items.UV_CIRCUIT.getQuantity();
+            complex.command(Command.TOGGLE_ALL, "", 1);
+            tickNanochip(160);
+            assertEquals(opticalCircuits, Items.UV_CIRCUIT.getQuantity());
+            assertEquals("Requires two purified water grades", complex.slots().get(5).status());
+            machine.getFluidTank().add(Fluids.PURIFIED_WATER_4, 24_000);
+            tickNanochip(160);
+            assertTrue(Items.UV_CIRCUIT.getQuantity() > opticalCircuits);
+            assertTrue(machine.getFluidTank().quantity(Fluids.PURIFIED_WATER_3) < 24_000);
+            assertTrue(machine.getFluidTank().quantity(Fluids.PURIFIED_WATER_4) < 24_000);
+        } finally {
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void nanochipMatrixCanRunWithCompressedStockAndNoLooseIngots() throws Exception {
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        try {
+            saves.openDeveloperSave();
+            var complex = Machines.NANOCHIP_ASSEMBLY_COMPLEX.getOwnedInstance(1).nanochip();
+            complex.command(Command.INSTALL, NanochipModule.MATRIX.name(), 0);
+            complex.command(Command.CIRCUIT, "UEV", 0);
+            var snapshot = complex.encode().split("\\|", -1);
+            snapshot[4] = "UEV,6,OPTICAL,34;UEV,6,BIO,34;UEV,6,PART,34;UEV,6,STRAND,34";
+            complex.restore(String.join("|", snapshot));
+            Items.IRON_INGOT.restoreQuantity(0);
+            Items.COPPER_INGOT.restoreQuantity(0);
+            Items.FOUNDRY_STOCK.restoreQuantity(1);
+            int before = Items.UEV_CIRCUIT.getQuantity();
+            complex.command(Command.TOGGLE_ALL, "", 1);
+            tickNanochip(200);
+            assertEquals(before, Items.UEV_CIRCUIT.getQuantity());
+            Items.FOUNDRY_STOCK.addQuantity(1);
+            tickNanochip(200);
+            assertEquals(before + 34, Items.UEV_CIRCUIT.getQuantity());
+            assertEquals(0, Items.FOUNDRY_STOCK.getQuantity());
+        } finally {
+            saves.load("original");
+        }
+    }
+
+    private static void tickNanochip(int count) {
+        for (int tick = 0; tick < count; tick++) {
+            Energy.beginProcessTick();
+            NanochipComplex.tickAll();
+        }
+    }
+
+    @Test
+    void repeatExtractionSurvivesSavingDuringAnUnfinishedBatch() throws Exception {
+        ContentBootstrap.initialize();
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        try {
+            saves.openDeveloperSave();
+            var recipe = RecipeRegistry.get("LV River Gravel Bar Survey");
+            assertNotNull(recipe);
+            var machine = recipe.machine().getOwnedInstance(1);
+            machine.getFluidTank().restore(Map.of(Fluids.WATER.id(), 500L));
+            int gravel = Items.Gravel.getQuantity();
+            PassiveProcessing.configure(machine, recipe);
+            for (int i = 0; i < 5; i++) PassiveProcessing.tick();
+            assertTrue(ProcessManager.getInstance().getActive().stream().anyMatch(job -> job.getMachine() == machine));
+            assertTrue(saves.saveOnShutdown());
+            saves.load(SaveService.DEVELOPER_SLOT);
+            assertTrue(ProcessManager.getInstance().getActive().isEmpty());
+            assertEquals(gravel, Items.Gravel.getQuantity());
+            var reloaded = recipe.machine().getOwnedInstance(1);
+            assertEquals(recipe.id(), reloaded.getRepeatRecipeId());
+            assertEquals(500, reloaded.getFluidTank().quantity(Fluids.WATER));
+            assertEquals(0, reloaded.getItemOutputBuffer().quantity(Items.Gravel));
+        } finally {
+            PassiveProcessing.cancelRunningBatches();
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void parallelFarmingPersistsIndependentProgressAndRespectsInventoryCapacity() throws Exception {
+        ContentBootstrap.initialize();
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        int capacity = Items.Wood.getCapacity();
+        try {
+            AutoFarming.restore(Map.of());
+            Items.Omnitool.restoreQuantity(1);
+            Items.Wood.restoreQuantity(0);
+            Items.Sand.restoreQuantity(0);
+            Items.Wood.setCapacity(1);
+            AutoFarming.setActive(Items.Wood, true);
+            for (int i = 1; i < GameProcess.TICKS_PER_SECOND; i++) AutoFarming.tick();
+            assertEquals(0, Items.Wood.getQuantity());
+            AutoFarming.setActive(Items.Sand, true);
+            AutoFarming.tick();
+            assertEquals(1, Items.Wood.getQuantity());
+            assertEquals(0, Items.Sand.getQuantity());
+            for (int i = 0; i < GameProcess.TICKS_PER_SECOND; i++) AutoFarming.tick();
+            assertEquals(1, Items.Wood.getQuantity());
+            assertEquals(1, Items.Sand.getQuantity());
+            saves.create("autofarm");
+
+            AutoFarming.setActive(Items.Wood, false);
+            assertEquals(Map.of(Items.Sand, 1), AutoFarming.snapshot());
+            saves.load("autofarm");
+            assertEquals(Map.of(Items.Wood, 0, Items.Sand, 1), AutoFarming.snapshot());
+            Items.Wood.subQuantity(1);
+            for (int i = 1; i < GameProcess.TICKS_PER_SECOND; i++) AutoFarming.tick();
+            assertEquals(0, Items.Wood.getQuantity());
+            assertEquals(2, Items.Sand.getQuantity());
+            AutoFarming.tick();
+            assertEquals(1, Items.Wood.getQuantity());
+        } finally {
+            Items.Wood.setCapacity(capacity);
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void oldDeveloperSandboxGetsNewTestRigsWithoutLosingExistingMachines() throws Exception {
+        var saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        try {
+            Machines.NANO_FORGE.setCount(1);
+            var existing = Machines.NANO_FORGE.getOwnedInstance(1);
+            existing.restoreDevelopmentTier(2);
+            existing.setCustomName("Original Forge");
+            Items.IRON_INGOT.restoreQuantity(600_000_000);
+            saves.create(SaveService.DEVELOPER_SLOT);
+            saves.load(SaveService.DEVELOPER_SLOT);
+
+            var kept = Machines.NANO_FORGE.getOwnedInstance(1);
+            var rig = Machines.NANO_FORGE.getOwnedInstance(2);
+            assertEquals("Original Forge", kept.getCustomName());
+            assertEquals(2, kept.getDevelopmentTier());
+            assertEquals(4, rig.getDevelopmentTier());
+            assertTrue(rig.isFormed());
+            assertTrue(RecipeRegistry.get("Carbon Nanite Replication").getPlan(rig, 1).craftable());
+            assertTrue(Items.IRON_INGOT.getQuantity() >= 600_000_000);
+            assertTrue(Items.SILICON_PHASE_CONTROL_NANITES.getQuantity() >= 512);
+            assertTrue(QuestService.getInstance().hasUnlock("stargate.complete"));
+
+            Items.Wood.restoreQuantity(7);
+            saves.save(SaveService.DEVELOPER_SLOT);
+            saves.load(SaveService.DEVELOPER_SLOT);
+            assertEquals(7, Items.Wood.getQuantity(), "A current developer save is not restocked on every load");
+            assertEquals(2, Machines.NANO_FORGE.getCount(), "Loading does not duplicate test rigs");
+        } finally {
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void developerSandboxStartsUnlockedAndCanSwitchBackToTheCampaign() throws Exception {
+        ContentBootstrap.initialize();
+        SaveService saves = new SaveService(temporaryDirectory);
+        saves.create("original");
+        try {
+            Items.Wood.restoreQuantity(2);
+            saves.create("campaign");
+            Items.Wood.restoreQuantity(3);
+            var campaignQuests = QuestService.getInstance().snapshot();
+
+            assertEquals(SaveService.DEVELOPER_SLOT, saves.openDeveloperSave().slotId());
+            assertEquals(Energy.VF.MAX, Progression.networkVoltage());
+            assertEquals(Energy.getCapacity(), Energy.getStored());
+            assertTrue(Items.Wood.getQuantity() >= 512);
+            assertTrue(AutoCraftingService.getInstance().isUnlocked());
+            var quests = QuestService.getInstance();
+            assertEquals(quests.getDefinitions().size(), quests.snapshot().completed().size());
+            var achievements = Achievements.visible();
+            assertTrue(achievements.size() > 50);
+            assertEquals(quests.getDefinitions().size(), achievements.size());
+            assertEquals(achievements.size(), achievements.stream().map(achievement -> achievement.milestone().id()).distinct().count());
+            assertTrue(achievements.stream().allMatch(Achievements.Achievement::earned));
+            assertTrue(MachineRegistry.all().stream().allMatch(machine -> !machine.getOwnedInstances().isEmpty()));
+            var unformed = MachineRegistry.allInstances().stream().filter(Machine::isMultiblock)
+                    .filter(machine -> MachineCatalog.constructionRecipe(machine.getDefinition()) != null)
+                    .filter(machine -> !machine.isFormed()).map(Machine::displayName).toList();
+            assertTrue(unformed.isEmpty(), "Unformed sandbox machines: " + unformed);
+
+            Items.Wood.restoreQuantity(7);
+            saves.switchSave("campaign");
+            assertEquals(3, Items.Wood.getQuantity());
+            assertEquals(campaignQuests, quests.snapshot());
+            assertThrows(java.nio.file.FileAlreadyExistsException.class, saves::createDeveloperSave);
+            saves.openDeveloperSave();
+            assertEquals(7, Items.Wood.getQuantity(), "Reopening preserves sandbox changes");
+        } finally {
+            saves.load("original");
+        }
+    }
+
+    @Test
+    void claimedStoryChapterSurvivesSavingAndLoading() throws Exception {
+        ContentBootstrap.initialize();
+        var saves = new SaveService(temporaryDirectory);
+        var quests = QuestService.getInstance();
+        var original = quests.snapshot();
+        int planks = Items.Planks.getQuantity();
+        int coal = Items.Coal.getQuantity();
+        String questId = "main.starter-wood";
+        try {
+            quests.restore(QuestTestState.through(questId));
+            Items.Planks.restoreQuantity(0);
+            Items.Coal.restoreQuantity(0);
+            assertTrue(quests.claimReward(questId));
+            saves.create("claimed");
+
+            quests.restore(QuestService.ProgressSnapshot.empty());
+            Items.Planks.restoreQuantity(0);
+            Items.Coal.restoreQuantity(0);
+            saves.load("claimed");
+
+            assertEquals(QuestService.RewardStatus.CLAIMED, quests.getRewardStatus(questId));
+            assertFalse(quests.claimReward(questId));
+            assertEquals("last-shift", StoryArchive.claimedReward(questId).id());
+            assertEquals(0, Items.Planks.getQuantity());
+            assertEquals(0, Items.Coal.getQuantity());
+        } finally {
+            Items.Planks.restoreQuantity(planks);
+            Items.Coal.restoreQuantity(coal);
+            quests.restore(original);
+        }
+    }
 
     @Test
     void roundTripsStateAndRecoversFromDamagedNewestGenerationWithoutReplacingIt() throws Exception {
@@ -73,12 +657,13 @@ class SaveServiceTest {
             Machines.TEST_MACHINE.setCount(1);
             Machine testMachineInstance = Machines.TEST_MACHINE.getOwnedInstances().get(0);
             testMachineInstance.setCustomName("Named Test Press");
+            testMachineInstance.setProductionPaused(true);
             testMachineInstance.clearModules();
             testMachineInstance.addModule(new de.stevee.greggame.domain.machine.module.Module(
                     "Saved speed", new SpeedModifier(0.6)));
             TutorialService.getInstance().restoreSequence(3, false);
             Recipe activeCraft = new Recipe("Save interruption " + java.util.UUID.randomUUID())
-                    .addItem(wood, 2).addOutput(Items.Planks, 1)
+                    .addItem(wood.getAmount(2)).addOutput(Items.Planks.getAmount(1))
                     .requireMachine(Machines.CRAFTING_TABLE).setRequiredEnergy(20).setCraftDurationTicks(5);
             activeCraft.craft();
             GameProcess activeProcess = ProcessManager.getInstance().getActive().stream()
@@ -101,6 +686,7 @@ class SaveServiceTest {
             testMachineInstance.clearModules();
             saves.save("unit-test");
             testMachineInstance.setCustomName("Temporary Rename");
+            testMachineInstance.setProductionPaused(false);
             wood.restoreQuantity(1);
             Energy.setStored(1);
             Path damagedGeneration = latestGeneration("unit-test");
@@ -117,6 +703,7 @@ class SaveServiceTest {
             assertEquals(List.of(Items.Wood.name), InventoryPins.snapshot());
             assertEquals("Saved speed", testMachineInstance.getModules().getFirst().getName());
             assertEquals("Named Test Press", testMachineInstance.getCustomName());
+            assertTrue(testMachineInstance.isProductionPaused());
             assertEquals(0.6, ((SpeedModifier) testMachineInstance.getAllModifiers().getFirst()).multiplier());
             assertEquals(3, TutorialService.getInstance().getCurrentStep());
             assertFalse(TutorialService.getInstance().isCompleted());
@@ -407,7 +994,7 @@ class SaveServiceTest {
             try (var input = Files.newInputStream(latestGeneration("sparse"))) {
                 properties.loadFromXML(input);
             }
-            assertEquals("12", properties.getProperty("meta.version"));
+            assertEquals("14", properties.getProperty("meta.version"));
             assertFalse(properties.containsKey("item." + encodeId(Items.Wood.name)));
             assertFalse(properties.containsKey("item." + encodeId(Items.Omnitool.name)));
             assertFalse(properties.containsKey("item." + encodeId(Machines.NONE.name)));
@@ -532,7 +1119,7 @@ class SaveServiceTest {
             int successfulSaves = 0;
             for (var save : List.of(first, second)) {
                 try {
-                    save.get();
+                    save.get(10, java.util.concurrent.TimeUnit.SECONDS);
                     successfulSaves++;
                 } catch (ExecutionException exception) {
                     assertInstanceOf(IOException.class, exception.getCause());
@@ -544,7 +1131,7 @@ class SaveServiceTest {
                 assertEquals(1 + successfulSaves, files.filter(path -> path.getFileName().toString()
                         .matches("concurrent\\.generation-\\d{20}\\.commit")).count());
             }
-            assertEquals(12, initial.listSlots().getFirst().version());
+            assertEquals(14, initial.listSlots().getFirst().version());
             initial.load("concurrent");
             assertEquals(3, Items.Wood.getQuantity());
         } finally {
@@ -590,7 +1177,9 @@ class SaveServiceTest {
                 if (stage == SaveService.SaveStage.BEFORE_COMMIT_LOCK) {
                     captured.countDown();
                     try {
-                        allowCommit.await();
+                        if (!allowCommit.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                            throw new IOException("Timed out waiting to commit");
+                        }
                     } catch (InterruptedException exception) {
                         Thread.currentThread().interrupt();
                         throw new IOException("Interrupted while waiting to commit", exception);
@@ -602,12 +1191,12 @@ class SaveServiceTest {
                 olderWriter.save("stale");
                 return null;
             });
-            captured.await();
+            assertTrue(captured.await(10, java.util.concurrent.TimeUnit.SECONDS), "Older writer did not capture a snapshot");
 
             Items.Wood.restoreQuantity(4);
             saves.save("stale");
             allowCommit.countDown();
-            ExecutionException failure = assertThrows(ExecutionException.class, olderSave::get);
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> olderSave.get(10, java.util.concurrent.TimeUnit.SECONDS));
             assertInstanceOf(IOException.class, failure.getCause());
             saves.load("stale");
             assertEquals(4, Items.Wood.getQuantity());
@@ -908,7 +1497,8 @@ class SaveServiceTest {
     void autosaveDefaultsToThirtySecondsAndDefersWithoutMutatingActiveProcesses() throws Exception {
         assertEquals(30_000L, SaveService.getAutosaveIntervalMillis());
         String oldInterval = System.getProperty("greggame.autosaveIntervalSeconds");
-        SaveService saves = new SaveService(temporaryDirectory);
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        SaveService saves = new SaveService(temporaryDirectory, stage -> { }, clock::get);
         saves.create("autosave-test");
         Item wood = Items.Wood;
         int initialWood = wood.getQuantity();
@@ -920,7 +1510,7 @@ class SaveServiceTest {
         Item input = new Item("Autosave input " + java.util.UUID.randomUUID());
         input.addQuantity(1);
         Recipe craft = new Recipe("Autosave process " + java.util.UUID.randomUUID())
-                .addItem(input, 1).addOutput(new Item("Autosave output " + java.util.UUID.randomUUID()), 1)
+                .addItem(input.getAmount(1)).addOutput(new Item("Autosave output " + java.util.UUID.randomUUID()).getAmount(1))
                 .requireMachine(machine).setRequiredEnergy(10).setCraftDurationTicks(5_000);
         try {
             Energy.setStored(processEnergy);
@@ -946,7 +1536,8 @@ class SaveServiceTest {
             int savedToolTier = tieredTool.getTier();
             int savedToolQuantity = tieredTool.getQuantity();
             long savedEnergy = Energy.getStored();
-            Thread.sleep(1_100);
+            assertFalse(saves.autosaveIfSafe());
+            clock.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(1));
             assertTrue(saves.autosaveIfSafe());
             assertEquals(savedWood, wood.getQuantity());
             assertEquals(savedToolTier, tieredTool.getTier());

@@ -81,6 +81,11 @@ public final class GameProcess {
     public synchronized void tick(long deltaTicks) {
         if (isTerminal()) return;
         if (deltaTicks < 0) throw new IllegalArgumentException("Elapsed ticks cannot be negative");
+        if (machine.isProductionPaused()) {
+            state = ProcessState.STALLED;
+            diagnostic = "Production paused by operator";
+            return;
+        }
         if (!machine.isAvailable()) {
             state = ProcessState.STALLED;
             diagnostic = machine.isMultiblock() && !machine.isFormed()
@@ -104,7 +109,7 @@ public final class GameProcess {
             }
             long nextEnergyConsumed = proportionalEnergy(energy, nextElapsedTicks, durationTicks);
             long energyDue = nextEnergyConsumed - energyConsumed;
-            int elapsedPowerTicks = Math.clamp(deltaTicks, 1, Integer.MAX_VALUE);
+            int elapsedPowerTicks = (int) Math.min(Math.max(deltaTicks, 1), Integer.MAX_VALUE);
             if (!Energy.consumeForProcess(energyDue, requiredVoltage, elapsedPowerTicks, machine)) {
                 state = ProcessState.STALLED;
                 diagnostic = "Waiting for stored EU or network transfer capacity";
@@ -137,9 +142,10 @@ public final class GameProcess {
     }
 
     public synchronized boolean isTerminal() {
-        return state == ProcessState.COMPLETED || state == ProcessState.FAILED || state == ProcessState.CANCELLED;
+        return state.isTerminal();
     }
 
+    public synchronized long getEnergyConsumed() { return energyConsumed; }
     public synchronized long getElapsedTicks() { return elapsedTicks; }
     public synchronized long getRemainingTicks() { return Math.max(0, durationTicks - elapsedTicks); }
     public synchronized ProcessState getState() { return state; }

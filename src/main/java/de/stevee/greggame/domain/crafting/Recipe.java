@@ -1,9 +1,13 @@
 package de.stevee.greggame.domain.crafting;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.fluid.Fluid;
 import de.stevee.greggame.domain.fluid.FluidRegistry;
 import de.stevee.greggame.domain.fluid.FluidTank;
 import de.stevee.greggame.domain.item.Item;
+import de.stevee.greggame.domain.item.ItemBuffer;
+import de.stevee.greggame.domain.item.ItemStack;
 import de.stevee.greggame.domain.item.ItemRegistry;
 import de.stevee.greggame.domain.item.Tool;
 import de.stevee.greggame.domain.crafting.modifier.ModifierStats;
@@ -19,7 +23,7 @@ import de.stevee.greggame.domain.process.ProcessManager;
 import de.stevee.greggame.domain.quest.QuestService;
 import de.stevee.greggame.domain.progression.Progression;
 import de.stevee.greggame.infrastructure.content.ContentBootstrap;
-import de.stevee.greggame.presentation.terminal.ui.UI;
+import de.stevee.greggame.application.service.GameMessages;
 import de.stevee.greggame.domain.state.GameStateLock;
 import lombok.Getter;
 
@@ -59,6 +63,9 @@ public class Recipe {
     @Getter
     private String requiredUnlockKey;
     private int requiredCoilTemperature;
+    private int requiredDevelopmentTier = 1;
+    @Getter
+    private boolean resourceExtraction;
 
     public Recipe(String id) {
         this.id = Objects.requireNonNull(id);
@@ -80,12 +87,14 @@ public class Recipe {
         realismTier = builder.realismTier;
         requiredMachine = builder.machine;
         requiredVoltage = builder.voltage;
-        long energyPerTick = builder.voltage == Energy.VF.ULV ? 0 : builder.energyPerTick;
-        requiredEnergy = Math.multiplyExact(energyPerTick, builder.durationTicks);
+        requiredEnergy = builder.voltage == Energy.VF.ULV ? 0
+                : Math.multiplyExact(builder.energyPerTick, builder.durationTicks);
         craftDurationTicks = builder.durationTicks;
         maximumParallel = builder.maximumParallel;
         requiredUnlockKey = builder.unlockKey;
         requiredCoilTemperature = builder.requiredCoilTemperature;
+        requiredDevelopmentTier = builder.requiredDevelopmentTier;
+        resourceExtraction = builder.resourceExtraction;
     }
 
     private static Map<Fluid, Long> multiplyFluids(Map<Fluid, Long> values, long multiplier) {
@@ -96,13 +105,13 @@ public class Recipe {
 
     public Plan getPlan() {
         synchronized (GameStateLock.LOCK) {
-            return createPlan(selectMachine(), CraftMultiplier.MAXIMUM);
+            return planForAvailableMachine(CraftMultiplier.MAXIMUM);
         }
     }
 
     public Plan getPlan(long parallelLimit) {
         synchronized (GameStateLock.LOCK) {
-            return createPlan(selectMachine(), parallelLimit);
+            return planForAvailableMachine(parallelLimit);
         }
     }
 
@@ -131,15 +140,26 @@ public class Recipe {
     }
 
     private Plan createPlan(Machine machine, long parallelLimit) {
+        return createPlan(machine, parallelLimit, false, false);
+    }
+
+    private Plan createPlan(Machine machine, long parallelLimit, boolean repeating) {
+        return createPlan(machine, parallelLimit, repeating, false);
+    }
+
+    private Plan createPlan(Machine machine, long parallelLimit, boolean repeating, boolean factoryBuffer) {
         if (parallelLimit < 1) {
             return Plan.invalid("Requested multiplier must be from 1 to " + CraftMultiplier.MAXIMUM,
                     AvailabilityStatus.INVALID);
         }
         String lock = progressionLock();
         if (lock != null) return Plan.invalid("Progression locked: " + lock, AvailabilityStatus.LOCKED);
-        if (ingredients.isEmpty() && fluidIngredients.isEmpty()
+        if (!resourceExtraction && ingredients.isEmpty() && fluidIngredients.isEmpty()
                 || products.isEmpty() && fluidProducts.isEmpty()) {
             return Plan.invalid("Recipe needs inputs and outputs", AvailabilityStatus.INVALID);
+        }
+        if (machine != null && machine.isProductionPaused()) {
+            return Plan.invalid("Production paused on " + machine.displayName(), AvailabilityStatus.MACHINE);
         }
         if (machine == null || !machine.isAvailable()) {
             String reason = machine != null && machine.isMultiblock() && !machine.isFormed()
@@ -150,10 +170,12 @@ public class Recipe {
         if ((!fluidIngredients.isEmpty() || !fluidProducts.isEmpty()) && fluidTank.capacity() == 0) {
             return Plan.invalid("Machine has no fluid tank", AvailabilityStatus.MACHINE);
         }
-        if (requiredMachine != NONE && machine != requiredMachine
-                && machine.getDefinition() != requiredMachine
-                && !machine.canPerformFamilyOf(requiredMachine)) {
+        if (requiredMachine != NONE && !matchesMachine(machine)) {
             return Plan.invalid("Requires machine: " + requiredMachine.getName(), AvailabilityStatus.MACHINE);
+        }
+        if (machine.getDevelopmentTier() < requiredDevelopmentTier) {
+            return Plan.invalid("Requires " + requiredMachine.displayName() + " development tier " + requiredDevelopmentTier,
+                    AvailabilityStatus.MACHINE);
         }
         String operationUnlock = machine.getOperationUnlockKey();
         if (operationUnlock != null && QuestService.getInstance().isUnlocked(operationUnlock)) {
@@ -173,9 +195,11 @@ public class Recipe {
             return Plan.invalid("No %s voltage source is connected to the energy network"
                     .formatted(requiredVoltage), AvailabilityStatus.POWER);
         }
+        ItemBuffer buffer = factoryBuffer ? machine.getItemInputBuffer() : null;
         for (Map.Entry<Tool, Progression.Tier> requirement : requiredTools.entrySet()) {
             Tool tool = requirement.getKey();
-            if (tool.getAvailableQuantity() < 1) {
+            int available = buffer == null ? tool.getAvailableQuantity() : buffer.available(tool);
+            if (available < 1) {
                 return Plan.invalid("Insufficient %s".formatted(tool.name), AvailabilityStatus.RESOURCES);
             }
             if (tool.getProgressionTier().ordinal() < requirement.getValue().ordinal()) {
@@ -218,77 +242,9 @@ public class Recipe {
 
         long parallel = parallelLimit;
         String limitingCondition = "";
-        if (maximumParallel < parallel) {
-            parallel = maximumParallel;
-            limitingCondition = "Recipe parallel limit is " + maximumParallel;
-        }
-        if (machine.getMaxParallel() < parallel) {
-            parallel = machine.getMaxParallel();
-            limitingCondition = "Machine parallel limit is " + machine.getMaxParallel();
-        }
-        long duration = getModifiedDuration(stats);
-        if (requiredCoilTemperature > 0) {
-            int temperatureAdvantage = Math.max(0, machine.getHeatingCoilTemperature() - requiredCoilTemperature);
-            int energyDiscountSteps = temperatureAdvantage / 900;
-            for (int i = 0; i < energyDiscountSteps; i++) {
-                if (energyPerCraft > 0) energyPerCraft = Math.max(1, energyPerCraft - energyPerCraft / 20);
-            }
-        }
-        Energy.VF operatingVoltage = requiredVoltage;
-        int overclockLevels = 0;
-        if (energyPerCraft > 0 && machine.isOverclockingEnabled()) {
-            if (requiredCoilTemperature > 0) {
-                int temperatureAdvantage = Math.max(0,
-                        machine.getHeatingCoilTemperature() - requiredCoilTemperature);
-                int perfectOverclocks = temperatureAdvantage / 1_800;
-                for (int i = 0; i < perfectOverclocks && duration >= 2; i++) {
-                    try {
-                        energyPerCraft = Math.multiplyExact(energyPerCraft, 2);
-                    } catch (ArithmeticException exception) {
-                        return Plan.invalid("Perfect overclock energy requirement exceeds supported limits",
-                                AvailabilityStatus.INVALID);
-                    }
-                    duration = Math.max(1, duration / 2);
-                    overclockLevels++;
-                }
-            }
-            int maximumTier = Math.min(machine.getEffectiveVoltageTier().ordinal(),
-                    Energy.getAvailableTier().ordinal());
-            while (operatingVoltage.ordinal() < maximumTier && duration >= 2) {
-                try {
-                    energyPerCraft = Math.multiplyExact(energyPerCraft, 4);
-                } catch (ArithmeticException exception) {
-                    return Plan.invalid("Overclocked energy requirement exceeds supported limits",
-                            AvailabilityStatus.INVALID);
-                }
-                duration = Math.max(1, duration / 2);
-                operatingVoltage = Energy.VF.values()[operatingVoltage.ordinal() + 1];
-                overclockLevels++;
-            }
-        }
-        long energyPerCraftTick;
-        if (energyPerCraft > 0) {
-            energyPerCraftTick = ceilDiv(energyPerCraft, duration);
-            long machinePowerLimit = machine.getMaxPowerPerTick(operatingVoltage);
-            long networkLimit = Math.min(Energy.getMaxDrawPerTick(operatingVoltage), machinePowerLimit);
-            if (energyPerCraftTick > networkLimit) {
-                return Plan.invalid("Recipe needs %d EU/t; network limit is %d EU/t"
-                        .formatted(energyPerCraftTick, networkLimit), AvailabilityStatus.POWER);
-            }
-            long powerParallel = Math.min(networkLimit / energyPerCraftTick,
-                    Energy.getStored() / energyPerCraftTick);
-            if (powerParallel < 1) {
-                return Plan.invalid("Insufficient Energy for the first process tick (%d / %d EU)"
-                        .formatted(Energy.getStored(), energyPerCraftTick), AvailabilityStatus.POWER);
-            }
-            if (powerParallel < parallel) {
-                parallel = powerParallel;
-                limitingCondition = "Available energy and voltage support at most " + powerParallel + " parallel";
-            }
-        }
         String resourceFailure = null;
         for (Map.Entry<Item, Integer> input : perCraftInputs.entrySet()) {
-            int available = input.getKey().getAvailableQuantity();
+            int available = buffer == null ? input.getKey().getAvailableQuantity() : buffer.available(input.getKey());
             long resourceParallel = available / input.getValue();
             if (resourceParallel < parallel) {
                 parallel = resourceParallel;
@@ -301,16 +257,33 @@ public class Recipe {
             }
         }
         for (Map.Entry<Item, Integer> output : perCraftOutputs.entrySet()) {
-            int capacity = output.getKey().getAvailableOutputCapacity();
-            long outputParallel = capacity / output.getValue();
+            if (buffer == null) {
+                int capacity = output.getKey().getAvailableOutputCapacity();
+                long outputParallel = capacity / output.getValue();
+                if (outputParallel < parallel) {
+                    parallel = outputParallel;
+                    limitingCondition = "Output capacity for %s supports at most %d parallel"
+                            .formatted(output.getKey().name, outputParallel);
+                }
+                if (capacity < output.getValue()) {
+                    resourceFailure = "No output capacity for %s".formatted(output.getKey().name);
+                }
+            }
+        }
+        if (buffer != null && !perCraftOutputs.isEmpty()) {
+            long outputPerCraft = 0;
+            try {
+                for (int amount : perCraftOutputs.values()) outputPerCraft = Math.addExact(outputPerCraft, amount);
+            } catch (ArithmeticException exception) {
+                return Plan.invalid("Item output quantities exceed supported limits", AvailabilityStatus.INVALID);
+            }
+            long capacity = machine.getItemOutputBuffer().availableCapacity();
+            long outputParallel = capacity / outputPerCraft;
             if (outputParallel < parallel) {
                 parallel = outputParallel;
-                limitingCondition = "Output capacity for %s supports at most %d parallel"
-                        .formatted(output.getKey().name, outputParallel);
+                limitingCondition = "Machine item buffer supports at most %d parallel outputs".formatted(outputParallel);
             }
-            if (capacity < output.getValue()) {
-                resourceFailure = "No output capacity for %s".formatted(output.getKey().name);
-            }
+            if (capacity < outputPerCraft) resourceFailure = "No output capacity in machine item buffer";
         }
         for (Map.Entry<Fluid, Long> input : perCraftFluidInputs.entrySet()) {
             long available = fluidTank.available(input.getKey());
@@ -343,9 +316,28 @@ public class Recipe {
             }
             if (capacity < outputPerCraft) resourceFailure = "No fluid output capacity";
         }
+        int baseBatchLimit = baseBatchLimit(machine, repeating);
+        long stored = energyPerCraft > 0 ? Energy.getStored() : 0;
+        BatchTiming timing = batchTiming(machine, stats, energyPerCraft, baseBatchLimit, Math.max(1, parallel), stored);
+        long powerParallel = timing.powerParallel(stored);
+        if (powerParallel < 1) {
+            long draw = timing.energyPerTick();
+            String reason = draw > timing.powerLimit()
+                    ? "Recipe needs %d EU/t; network limit is %d EU/t".formatted(draw, timing.powerLimit())
+                    : "Insufficient Energy for the first process tick (%d / %d EU)".formatted(stored, draw);
+            return Plan.invalid(reason, AvailabilityStatus.POWER);
+        }
+        int batchLimit = timing.batchLimit(baseBatchLimit);
+        if (batchLimit < parallel) {
+            parallel = batchLimit;
+            limitingCondition = "Batch limit on " + machine.displayName() + " is " + batchLimit;
+        }
+        if (powerParallel < parallel) {
+            parallel = powerParallel;
+            limitingCondition = "Available EU and amperage support at most " + powerParallel + " parallel";
+        }
         if (parallel <= 0) {
-            String errorMsg = "This doesn't exist!";
-            String reason = resourceFailure == null ? errorMsg : resourceFailure;
+            String reason = resourceFailure == null ? "No parallel operations available" : resourceFailure;
             AvailabilityStatus status = resourceFailure != null
                     && (resourceFailure.startsWith("No output capacity")
                     || resourceFailure.startsWith("No fluid output capacity"))
@@ -359,13 +351,148 @@ public class Recipe {
             Map<Item, Integer> outputs = multiply(perCraftOutputs, parallel);
             Map<Fluid, Long> fluidInputs = multiplyFluids(perCraftFluidInputs, parallel);
             Map<Fluid, Long> fluidOutputs = multiplyFluids(perCraftFluidOutputs, parallel);
-            long totalEnergy = Math.multiplyExact(energyPerCraft, parallel);
+            long totalEnergy = Math.multiplyExact(timing.energy(), parallel);
             return new Plan(true, "", machine, parallel, totalEnergy,
-                    duration, inputs, outputs, fluidInputs, fluidOutputs, limitingCondition,
-                    operatingVoltage, overclockLevels, AvailabilityStatus.READY);
+                    timing.ticks(), inputs, outputs, fluidInputs, fluidOutputs, limitingCondition,
+                    timing.voltage(), timing.levels(), batchLimit - baseBatchLimit, AvailabilityStatus.READY);
         } catch (ArithmeticException exception) {
             return Plan.invalid("Parallel recipe totals exceed supported limits", AvailabilityStatus.INVALID);
         }
+    }
+
+    private BatchTiming batchTiming(Machine machine, ModifierStats stats, long energy, int baseBatchLimit,
+                                    long requested, long stored) {
+        long duration = getModifiedDuration(stats);
+        if (energy > 0) duration = Math.max(1, duration);
+        int temperatureAdvantage = requiredCoilTemperature == 0 ? 0
+                : Math.max(0, machine.getHeatingCoilTemperature() - requiredCoilTemperature);
+        for (int steps = temperatureAdvantage / 900; steps > 0; steps--) {
+            if (energy > 0) energy = Math.max(1, energy - energy / 20);
+        }
+        var timing = new BatchTiming(duration, duration, energy, requiredVoltage, 0,
+                energy == 0 ? 0 : machine.getMaxPowerPerTick(requiredVoltage));
+        if (energy == 0 || !machine.isOverclockingEnabled()) return timing;
+        BatchTiming best = timing;
+        boolean perfect = machine.hasPerfectOverclocking();
+        for (int steps = perfect ? 0 : temperatureAdvantage / 1_800; steps > 0; steps--) {
+            var next = timing.overclock(machine, timing.voltage(), 2, 2, false);
+            if (next == null) break;
+            timing = next;
+            best = best.prefer(timing, baseBatchLimit, requested, stored);
+        }
+        Energy.VF[] tiers = Energy.VF.values();
+        int maximumTier = Math.min(machine.getEffectiveVoltageTier().ordinal(), Energy.getAvailableTier().ordinal());
+        while (timing.voltage().ordinal() < maximumTier) {
+            var next = timing.overclock(machine, tiers[timing.voltage().ordinal() + 1],
+                    perfect ? 4 : 2, perfect ? 1 : 4, perfect);
+            if (next == null) break;
+            timing = next;
+            best = best.prefer(timing, baseBatchLimit, requested, stored);
+        }
+        int ampBoost = Math.max(perfect ? 2 : 1, machine.getAmperageMultiplier());
+        for (int boost = ampBoost; boost > 1; boost /= 2) {
+            var next = timing.overclock(machine, timing.voltage(), 2, perfect ? 1 : 2, perfect);
+            if (next == null) break;
+            timing = next;
+            best = best.prefer(timing, baseBatchLimit, requested, stored);
+        }
+        return best;
+    }
+
+    private record BatchTiming(long ticks, double exactTicks, long energy, Energy.VF voltage, int levels,
+                               long powerLimit) {
+        private BatchTiming overclock(Machine machine, Energy.VF nextVoltage, int speedFactor, int energyFactor,
+                                      boolean roundUp) {
+            if (energy > Long.MAX_VALUE / energyFactor) return null;
+            long nextEnergy = energy * energyFactor;
+            long nextTicks = Math.max(1, roundUp ? ceilDiv(ticks, speedFactor) : ticks / speedFactor);
+            long nextPowerLimit = machine.getMaxPowerPerTick(nextVoltage);
+            if (ceilDiv(nextEnergy, nextTicks) > nextPowerLimit) return null;
+            return new BatchTiming(nextTicks, exactTicks / speedFactor, nextEnergy, nextVoltage, levels + 1,
+                    nextPowerLimit);
+        }
+
+        private int batchLimit(int baseLimit) {
+            return exactTicks > 0 && exactTicks < 1
+                    ? (int) Math.min(Integer.MAX_VALUE, baseLimit / exactTicks) : baseLimit;
+        }
+
+        private long energyPerTick() {
+            return energy == 0 ? 0 : ceilDiv(energy, ticks);
+        }
+
+        private long powerParallel(long stored) {
+            if (energy == 0) return Long.MAX_VALUE;
+            long draw = energyPerTick();
+            return Math.min(Long.MAX_VALUE / energy, Math.min(powerLimit, stored) / draw);
+        }
+
+        private BatchTiming prefer(BatchTiming next, int baseLimit, long requested, long stored) {
+            long available = Math.min(requested, Math.min(batchLimit(baseLimit), powerParallel(stored)));
+            long nextAvailable = Math.min(requested, Math.min(next.batchLimit(baseLimit), next.powerParallel(stored)));
+            if (nextAvailable != available) return nextAvailable > available ? next : this;
+            return next.ticks() < ticks ? next : this;
+        }
+    }
+
+    private int baseBatchLimit(Machine machine, boolean repeating) {
+        int batchLimit = getMachineBatchLimit(machine);
+        return repeating ? Math.min(batchLimit, machine.developmentBatchMultiplier()) : batchLimit;
+    }
+
+    public int getRepeatFluidSupplyBatchLimit(Machine machine) {
+        return fluidSupplyBatchLimit(machine, CraftMultiplier.MAXIMUM, true);
+    }
+
+    public int getFluidSupplyBatchLimit(Machine machine, long requested) {
+        return fluidSupplyBatchLimit(machine, requested, false);
+    }
+
+    private int fluidSupplyBatchLimit(Machine machine, long requested, boolean repeating) {
+        synchronized (GameStateLock.LOCK) {
+            int baseLimit = baseBatchLimit(machine, repeating);
+            var stats = machine.getModifierStats();
+            long stored = Energy.getStored();
+            var timing = batchTiming(machine, stats, getModifiedEnergy(stats), baseLimit, requested, stored);
+            long maximum = Math.min(timing.batchLimit(baseLimit), Math.max(1, timing.powerParallel(stored)));
+            var tank = machine.getFluidTank();
+            long capacity = tank.availableCapacity();
+            long output = 0;
+            for (long amount : fluidProducts.values()) {
+                if (amount > capacity - output) return 0;
+                output += amount;
+            }
+            int lower = 0;
+            int upper = (int) Math.min(requested, maximum);
+            while (lower < upper) {
+                int batches = (int) (((long) lower + upper + 1) / 2);
+                if (canSupplyFluidBatch(tank, capacity, output, batches)) lower = batches;
+                else upper = batches - 1;
+            }
+            return lower;
+        }
+    }
+
+    private boolean canSupplyFluidBatch(FluidTank tank, long capacity, long output, int batches) {
+        if (output > capacity / batches) return false;
+        long room = capacity - output * batches;
+        for (var input : fluidIngredients.entrySet()) {
+            long stocked = tank.available(input.getKey());
+            if (input.getValue() > (room + stocked) / batches) return false;
+            room -= Math.max(0, input.getValue() * batches - stocked);
+        }
+        return true;
+    }
+
+    public int getMachineBatchLimit(Machine machine) {
+        if (machine.getDefinition() == NONE) return maximumParallel;
+        long recipeLimit = maximumParallel;
+        if (maximumParallel > 1 && machine.isMultiblock()) {
+            recipeLimit += Math.max(0, machine.getMaxParallel() - machine.getDefinition().getMaxParallel());
+        }
+        long limit = Math.min(machine.getMaxParallel(), recipeLimit);
+        int multiplier = machine.developmentBatchMultiplier();
+        return multiplier == 1 ? (int) limit : (int) Math.min(1_000_000L, limit * multiplier);
     }
 
     public void craft() {
@@ -377,86 +504,150 @@ public class Recipe {
             throw new IllegalArgumentException("Craft quantity must be from 1 to " + CraftMultiplier.MAXIMUM);
         }
         synchronized (GameStateLock.LOCK) {
-            Machine machine = selectMachine();
-            Plan plan = getPlan(machine, parallelLimit);
+            Plan plan = planForAvailableMachine(parallelLimit);
             if (!plan.craftable()) {
                 log(plan.reason());
                 return null;
             }
-            selectedMachine = machine;
+            return startPlanned(plan);
+        }
+    }
 
-            Map<Item, Integer> reservedInputs = new LinkedHashMap<>();
-            Map<Item, Integer> reservedOutputs = new LinkedHashMap<>();
-            Map<Fluid, Long> reservedFluidInputs = new LinkedHashMap<>();
-            Map<Fluid, Long> reservedFluidOutputs = new LinkedHashMap<>();
-            for (Map.Entry<Item, Integer> input : plan.inputs().entrySet()) {
-                if (!input.getKey().reserveInput(input.getValue())) {
-                    releaseReservations(reservedInputs, reservedOutputs);
-                    log("Inputs changed before the recipe could start");
-                    return null;
-                }
-                reservedInputs.put(input.getKey(), input.getValue());
+    /** Runs on this owned instance, even when another machine of the same type is available. */
+    public GameProcess startOnMachine(Machine machine, long parallelLimit) {
+        return startOnMachine(machine, parallelLimit, false);
+    }
+
+    public GameProcess startOnMachineExactly(Machine machine, long quantity) {
+        return startOnMachine(machine, quantity, true);
+    }
+
+    private GameProcess startOnMachine(Machine machine, long parallelLimit, boolean exact) {
+        synchronized (GameStateLock.LOCK) {
+            if (machine == null || !machine.isInstance() || !matchesMachine(machine)) {
+                throw new IllegalArgumentException("Select an owned machine that supports this recipe");
             }
-            for (Map.Entry<Item, Integer> output : plan.outputs().entrySet()) {
-                if (!output.getKey().reserveOutput(output.getValue())) {
-                    releaseReservations(reservedInputs, reservedOutputs);
-                    log("Output capacity changed before the recipe could start");
-                    return null;
-                }
-                reservedOutputs.put(output.getKey(), output.getValue());
+            Plan plan = getPlan(machine, parallelLimit);
+            if (!plan.craftable()) throw new IllegalStateException(plan.reason());
+            if (exact && plan.parallel() != parallelLimit) {
+                throw new IllegalStateException(quantityFailure(plan, parallelLimit));
             }
-            assert machine != null;
-            FluidTank fluidTank = machine.getFluidTank();
-            for (Map.Entry<Fluid, Long> input : plan.fluidInputs().entrySet()) {
-                if (!fluidTank.reserveInput(input.getKey(), input.getValue())) {
-                    releaseReservations(reservedInputs, reservedOutputs, fluidTank,
-                            reservedFluidInputs, reservedFluidOutputs);
-                    log("Fluid inputs changed before the recipe could start");
-                    return null;
-                }
-                reservedFluidInputs.put(input.getKey(), input.getValue());
+            return startPlanned(plan);
+        }
+    }
+
+    private GameProcess startPlanned(Plan plan) {
+        return startPlanned(plan, true);
+    }
+
+    public GameProcess startRepeatedBatch(Machine machine) {
+        return attemptRepeatedBatch(machine).process();
+    }
+
+    public RepeatAttempt attemptRepeatedBatch(Machine machine) {
+        synchronized (GameStateLock.LOCK) {
+            Plan plan = getRepeatPlan(machine);
+            if (!plan.craftable()) return new RepeatAttempt(null, plan.reason());
+            GameProcess process = startPlanned(plan, false, true);
+            return new RepeatAttempt(process, process == null ? "Inputs or output capacity changed" : "");
+        }
+    }
+
+    public record RepeatAttempt(GameProcess process, String blocker) { }
+
+    public Plan getRepeatPlan(Machine machine) {
+        synchronized (GameStateLock.LOCK) {
+            return createPlan(resolveMachineInstance(machine), CraftMultiplier.MAXIMUM, true, true);
+        }
+    }
+
+    private GameProcess startPlanned(Plan plan, boolean showNotice) {
+        return startPlanned(plan, showNotice, false);
+    }
+
+    private GameProcess startPlanned(Plan plan, boolean showNotice, boolean factoryBuffer) {
+        Machine machine = plan.machine();
+        ItemBuffer inputBuffer = factoryBuffer ? machine.getItemInputBuffer() : null;
+        ItemBuffer outputBuffer = factoryBuffer ? machine.getItemOutputBuffer() : null;
+        Map<Item, Integer> reservedInputs = new LinkedHashMap<>();
+        Map<Item, Integer> reservedOutputs = new LinkedHashMap<>();
+        Map<Fluid, Long> reservedFluidInputs = new LinkedHashMap<>();
+        Map<Fluid, Long> reservedFluidOutputs = new LinkedHashMap<>();
+        for (Map.Entry<Item, Integer> input : plan.inputs().entrySet()) {
+            boolean reserved = inputBuffer == null ? input.getKey().reserveInput(input.getValue())
+                    : inputBuffer.reserveInput(input.getKey(), input.getValue());
+            if (!reserved) {
+                releaseItemReservations(inputBuffer, outputBuffer, reservedInputs, reservedOutputs);
+                log("Inputs changed before the recipe could start");
+                return null;
             }
-            for (Map.Entry<Fluid, Long> output : plan.fluidOutputs().entrySet()) {
-                if (!fluidTank.reserveOutput(output.getKey(), output.getValue())) {
-                    releaseReservations(reservedInputs, reservedOutputs, fluidTank,
-                            reservedFluidInputs, reservedFluidOutputs);
-                    log("Fluid output capacity changed before the recipe could start");
-                    return null;
-                }
-                reservedFluidOutputs.put(output.getKey(), output.getValue());
+            reservedInputs.put(input.getKey(), input.getValue());
+        }
+        for (Map.Entry<Item, Integer> output : plan.outputs().entrySet()) {
+            boolean reserved = outputBuffer == null ? output.getKey().reserveOutput(output.getValue())
+                    : outputBuffer.reserveOutput(output.getKey(), output.getValue());
+            if (!reserved) {
+                releaseItemReservations(inputBuffer, outputBuffer, reservedInputs, reservedOutputs);
+                log("Output capacity changed before the recipe could start");
+                return null;
             }
-            AtomicBoolean settled = new AtomicBoolean();
-            java.util.function.LongConsumer rollback = consumedEnergy -> {
-                synchronized (GameStateLock.LOCK) {
-                    if (!settled.compareAndSet(false, true)) return;
-                    releaseReservations(reservedInputs, reservedOutputs, fluidTank,
-                            reservedFluidInputs, reservedFluidOutputs);
-                    Energy.add(consumedEnergy);
-                }
-            };
-            Runnable completion = () -> {
-                synchronized (GameStateLock.LOCK) {
-                    if (settled.get()) throw new IllegalStateException("Recipe reservation was already settled");
+            reservedOutputs.put(output.getKey(), output.getValue());
+        }
+        assert machine != null;
+        FluidTank fluidTank = machine.getFluidTank();
+        for (Map.Entry<Fluid, Long> input : plan.fluidInputs().entrySet()) {
+            if (!fluidTank.reserveInput(input.getKey(), input.getValue())) {
+                releaseReservations(inputBuffer, outputBuffer, reservedInputs, reservedOutputs, fluidTank,
+                        reservedFluidInputs, reservedFluidOutputs);
+                log("Fluid inputs changed before the recipe could start");
+                return null;
+            }
+            reservedFluidInputs.put(input.getKey(), input.getValue());
+        }
+        for (Map.Entry<Fluid, Long> output : plan.fluidOutputs().entrySet()) {
+            if (!fluidTank.reserveOutput(output.getKey(), output.getValue())) {
+                releaseReservations(inputBuffer, outputBuffer, reservedInputs, reservedOutputs, fluidTank,
+                        reservedFluidInputs, reservedFluidOutputs);
+                log("Fluid output capacity changed before the recipe could start");
+                return null;
+            }
+            reservedFluidOutputs.put(output.getKey(), output.getValue());
+        }
+        AtomicBoolean settled = new AtomicBoolean();
+        java.util.function.LongConsumer rollback = consumedEnergy -> {
+            synchronized (GameStateLock.LOCK) {
+                if (!settled.compareAndSet(false, true)) return;
+                releaseReservations(inputBuffer, outputBuffer, reservedInputs, reservedOutputs, fluidTank,
+                        reservedFluidInputs, reservedFluidOutputs);
+                Energy.add(consumedEnergy);
+            }
+        };
+        Runnable completion = () -> {
+            synchronized (GameStateLock.LOCK) {
+                if (settled.get()) throw new IllegalStateException("Recipe reservation was already settled");
+                if (inputBuffer == null) {
                     reservedInputs.forEach(Item::commitInput);
                     reservedOutputs.forEach(Item::commitOutput);
-                    reservedFluidInputs.forEach(fluidTank::commitInput);
-                    reservedFluidOutputs.forEach(fluidTank::commitOutput);
-                    settled.set(true);
-                    onCraftCompleted();
-                    QuestService.getInstance().recordRecipeCompleted(id, machine, plan.outputs(),
-                            plan.totalEnergy());
+                } else {
+                    reservedInputs.forEach(inputBuffer::commitInput);
+                    reservedOutputs.forEach(outputBuffer::commitOutput);
                 }
-            };
-            String processId = "%s on %s #%d".formatted(id, machine.getName(), NEXT_PROCESS_ID.incrementAndGet());
-            GameProcess process = new GameProcess(
-                    processId, id, machine, plan.durationTicks(), plan.parallel(), plan.totalEnergy(),
-                    plan.operatingVoltage(), plan.inputs(), plan.outputs(), plan.fluidInputs(), plan.fluidOutputs(),
-                    completion, rollback);
-            ProcessManager.getInstance().add(process);
-            log("Started %s on %s: %d EU, %d parallel, %d ticks"
-                    .formatted(id, machine.name, plan.totalEnergy(), plan.parallel(), plan.durationTicks()));
-            return process;
-        }
+                reservedFluidInputs.forEach(fluidTank::commitInput);
+                reservedFluidOutputs.forEach(fluidTank::commitOutput);
+                settled.set(true);
+                QuestService.getInstance().recordRecipeCompleted(id, machine, plan.outputs(),
+                        plan.totalEnergy());
+            }
+        };
+        String processId = "%s on %s #%d".formatted(id, machine.getName(), NEXT_PROCESS_ID.incrementAndGet());
+        GameProcess process = new GameProcess(
+                processId, id, machine, plan.durationTicks(), plan.parallel(), plan.totalEnergy(),
+                plan.operatingVoltage(), plan.inputs(), plan.outputs(), plan.fluidInputs(), plan.fluidOutputs(),
+                completion, rollback);
+        ProcessManager.getInstance().add(process);
+        if (showNotice) log("Started %s on %s: %d EU, %d parallel, %d ticks"
+                .formatted(id, machine.name, plan.totalEnergy(), plan.parallel(), plan.durationTicks()));
+        return process;
     }
 
     public GameProcess startWithMultiplier(long multiplier) {
@@ -464,40 +655,50 @@ public class Recipe {
             throw new IllegalArgumentException("Craft multiplier must be from 1 to " + CraftMultiplier.MAXIMUM);
         }
         synchronized (GameStateLock.LOCK) {
-            Machine machine = selectMachine();
-            Plan plan = getPlan(machine, multiplier);
+            Plan plan = planForAvailableMachine(multiplier);
             if (!plan.craftable()) {
                 log(plan.reason());
                 return null;
             }
             if (plan.parallel() < multiplier) {
-                log("Cannot craft x%d %s: %s".formatted(multiplier, id,
-                        plan.limitingCondition().isBlank()
-                                ? "requested quantity is not currently feasible"
-                                : plan.limitingCondition()));
+                log(quantityFailure(plan, multiplier));
                 return null;
             }
-            return start(multiplier);
+            return startPlanned(plan);
         }
     }
 
-    private Machine selectMachine() {
-        if (selectedMachine != null) {
-            Machine candidate = resolveMachineInstance(selectedMachine);
-            if (candidate != null && candidate.isAvailable()
-                    && candidate.getEffectiveVoltageTier().ordinal() >= requiredVoltage.ordinal()
-                    && (requiredMachine == NONE || candidate == requiredMachine
-                    || candidate.getDefinition() == requiredMachine
-                    || candidate.canPerformFamilyOf(requiredMachine))) return candidate;
+    private String quantityFailure(Plan plan, long requested) {
+        return "Cannot craft ×%,d %s (maximum ×%,d). %s".formatted(
+                requested, displayName(), plan.parallel(), plan.limitingCondition()).stripTrailing();
+    }
+
+    private Plan planForAvailableMachine(long limit) {
+        Machine preferred = resolveMachineInstance(selectedMachine);
+        Plan preferredPlan = preferred == null ? null : createPlan(preferred, limit);
+        if (preferredPlan != null && preferredPlan.craftable() && preferredPlan.parallel() == limit) {
+            return preferredPlan;
         }
-        if (requiredMachine == NONE) return NONE.isAvailable() ? NONE : null;
-        return MachineRegistry.all().stream()
-                .flatMap(definition -> definition.getOwnedInstances().stream())
-                .filter(Machine::isAvailable)
-                .filter(machine -> machine.getDefinition() == requiredMachine
-                        || machine.canPerformFamilyOf(requiredMachine))
-                .filter(machine -> machine.getEffectiveVoltageTier().ordinal() >= requiredVoltage.ordinal())
-                .max(machinePreference()).orElse(null);
+        if (requiredMachine == NONE) {
+            return preferredPlan != null && preferredPlan.craftable() ? preferredPlan : createPlan(NONE, limit);
+        }
+
+        Plan best = preferredPlan != null && preferredPlan.craftable() ? preferredPlan : null;
+        Plan failure = preferredPlan != null && !preferredPlan.craftable() ? preferredPlan : null;
+        for (Machine candidate : MachineRegistry.allInstances()) {
+            if (candidate == preferred || !matchesMachine(candidate)) continue;
+            Plan plan = createPlan(candidate, limit);
+            if (!plan.craftable()) {
+                if (failure == null || plan.availabilityStatus() != AvailabilityStatus.MACHINE
+                        && failure.availabilityStatus() == AvailabilityStatus.MACHINE) failure = plan;
+                continue;
+            }
+            if (best == null || plan.parallel() > best.parallel()
+                    || plan.parallel() == best.parallel() && best.machine() != preferred
+                    && plan.durationTicks() < best.durationTicks()) best = plan;
+        }
+        if (best != null) return best;
+        return failure == null ? createPlan(null, limit) : failure;
     }
 
     private Comparator<Machine> machinePreference() {
@@ -511,8 +712,12 @@ public class Recipe {
 
     public Machine getPlanningMachine() {
         synchronized (GameStateLock.LOCK) {
-            Machine available = selectMachine();
-            return available == null ? requiredMachine : available;
+            Machine available = planForAvailableMachine(1).machine();
+            if (available != null) return available;
+            Machine preferred = resolveMachineInstance(selectedMachine);
+            if (preferred != null && preferred.isAvailable() && matchesMachine(preferred)) return preferred;
+            return MachineRegistry.allInstances().stream().filter(Machine::isAvailable)
+                    .filter(this::matchesMachine).max(machinePreference()).orElse(requiredMachine);
         }
     }
 
@@ -559,20 +764,39 @@ public class Recipe {
         fluidOutputs.forEach(tank::releaseOutput);
     }
 
-    private static void log(String message) {
-        UI ui = UI.getINSTANCE();
-        if (ui != null) ui.logInfo(message);
+    private static void releaseReservations(ItemBuffer inputBuffer, ItemBuffer outputBuffer,
+                                            Map<Item, Integer> inputs, Map<Item, Integer> outputs,
+                                            FluidTank tank, Map<Fluid, Long> fluidInputs,
+                                            Map<Fluid, Long> fluidOutputs) {
+        releaseItemReservations(inputBuffer, outputBuffer, inputs, outputs);
+        fluidInputs.forEach(tank::releaseInput);
+        fluidOutputs.forEach(tank::releaseOutput);
     }
 
-    public Recipe addItem(Item item, int quantity) {
+    private static void releaseItemReservations(ItemBuffer inputBuffer, ItemBuffer outputBuffer,
+                                                Map<Item, Integer> inputs, Map<Item, Integer> outputs) {
+        if (inputBuffer == null) releaseReservations(inputs, outputs);
+        else {
+            inputs.forEach(inputBuffer::releaseInput);
+            outputs.forEach(outputBuffer::releaseOutput);
+        }
+    }
+
+    private static void log(String message) {
+        GameMessages.publish(message);
+    }
+
+    public Recipe addItem(ItemStack stack) {
+        Objects.requireNonNull(stack, "Recipe item input is missing");
         ensureMutable();
-        if (item != null && quantity > 0) ingredients.merge(item, quantity, Math::addExact);
+        if (stack.quantity() > 0) ingredients.merge(stack.item(), stack.quantity(), Math::addExact);
         return this;
     }
 
-    public Recipe addOutput(Item item, int quantity) {
+    public Recipe addOutput(ItemStack stack) {
+        Objects.requireNonNull(stack, "Recipe item output is missing");
         ensureMutable();
-        if (item != null && quantity > 0) products.merge(item, quantity, Math::addExact);
+        products.merge(stack.item(), stack.quantity(), Math::addExact);
         return this;
     }
 
@@ -632,17 +856,8 @@ public class Recipe {
         return this;
     }
 
-    public Recipe setCategory(String category) {
-        ensureMutable();
-        if (category == null || category.isBlank()) throw new IllegalArgumentException("Recipe category is required");
-        this.category = category;
-        return this;
-    }
-
     public boolean isProgressionUnlocked() { return Progression.isRecipeUnlocked(this); }
     private String progressionLock() { return Progression.recipeLock(this); }
-
-    protected void onCraftCompleted() { }
 
     public HashMap<Item, Integer> getIngredients() {
         return new HashMap<>(ingredients);
@@ -713,10 +928,21 @@ public class Recipe {
     }
 
     public Machine machine() { return requiredMachine; }
+
+    public boolean matchesMachine(Machine machine) {
+        return machine != null && (machine == requiredMachine || machine.getDefinition() == requiredMachine
+                || machine.canPerformFamilyOf(requiredMachine));
+    }
+
+    public boolean commissions(Machine machine) {
+        return machine != null && requiredEnergy > 0 && matchesMachine(machine)
+                && requiredVoltage == machine.getDefinition().getVoltageTier();
+    }
     public Energy.VF voltage() { return requiredVoltage; }
 
     public String unlockKey() { return requiredUnlockKey; }
     public int requiredCoilTemperature() { return requiredCoilTemperature; }
+    public int requiredDevelopmentTier() { return requiredDevelopmentTier; }
     public Map<Tool, Progression.Tier> requiredTools() { return getRequiredTools(); }
 
     void freeze() { immutable = true; }
@@ -743,16 +969,14 @@ public class Recipe {
         return totalEnergy / durationTicks + (totalEnergy % durationTicks == 0 ? 0 : 1);
     }
 
-    public static Stack stack(Item item, int quantity) { return new Stack(item, quantity); }
-    public static List<Stack> inputs(Stack... stacks) { return List.of(stacks); }
-    public static List<Stack> outputs(Stack... stacks) { return List.of(stacks); }
-
-    public record Stack(Item item, int quantity) {
-        public Stack {
-            if (item == null) throw new IllegalArgumentException("Recipe references a missing item");
-            if (quantity < 1) throw new IllegalArgumentException("Recipe quantities must be positive");
-        }
+    /** GTNH-style recipe rate: ULV is free; LV starts at 32 EU/t and each tier is 4x. */
+    public static long euPerTick(Progression.Tier tier) {
+        Objects.requireNonNull(tier, "tier");
+        return tier == Progression.Tier.ULV ? 0 : 1L << (tier.ordinal() * 2 + 3);
     }
+
+    public static List<ItemStack> inputs(ItemStack... stacks) { return List.of(stacks); }
+    public static List<ItemStack> outputs(ItemStack... stacks) { return List.of(stacks); }
 
     public static final class Builder {
         private final String id;
@@ -774,8 +998,10 @@ public class Recipe {
         private int maximumParallel = Integer.MAX_VALUE;
         private String unlockKey;
         private int requiredCoilTemperature;
+        private int requiredDevelopmentTier = 1;
         private boolean energySet;
         private boolean durationSet;
+        private boolean resourceExtraction;
 
         private Builder(String id, Progression.Tier minimumMaterialTier) {
             this.minimumMaterialTier = minimumMaterialTier;
@@ -783,8 +1009,14 @@ public class Recipe {
             this.id = id;
         }
 
-        public Builder input(Item item, int quantity) {
-            addItem(itemInputs, item, quantity, "input");
+        public Builder input(ItemStack stack) {
+            Objects.requireNonNull(stack, id + ": item input is missing");
+            addItem(itemInputs, stack.item(), stack.quantity(), "input");
+            return this;
+        }
+
+        public Builder resourceExtraction() {
+            resourceExtraction = true;
             return this;
         }
 
@@ -797,7 +1029,7 @@ public class Recipe {
         }
 
         public Builder input(MaterialFormTag tag, Material material, int quantity) {
-            return input(Objects.requireNonNull(tag, id + ": material tag is missing").get(material), quantity);
+            return input(Objects.requireNonNull(tag, id + ": material tag is missing").get(material).getAmount(quantity));
         }
 
         public Builder input(Fluid fluid, long milliBuckets) {
@@ -809,14 +1041,15 @@ public class Recipe {
             return input(fluid, milliBuckets);
         }
 
-        public Builder output(Item item, int quantity) {
-            addItem(itemOutputs, item, quantity, "output");
-            if (item instanceof Tool tool) toolOutputTiers.putIfAbsent(tool, tool.getProgressionTier());
+        public Builder output(ItemStack stack) {
+            Objects.requireNonNull(stack, id + ": item output is missing");
+            addItem(itemOutputs, stack.item(), stack.quantity(), "output");
+            if (stack.item() instanceof Tool tool) toolOutputTiers.putIfAbsent(tool, tool.getProgressionTier());
             return this;
         }
 
         public Builder output(MaterialFormTag tag, Material material, int quantity) {
-            return output(Objects.requireNonNull(tag, id + ": material tag is missing").get(material), quantity);
+            return output(Objects.requireNonNull(tag, id + ": material tag is missing").get(material).getAmount(quantity));
         }
 
         public Builder output(Fluid fluid, long milliBuckets) {
@@ -921,10 +1154,18 @@ public class Recipe {
 
         public Builder coilTemperature(int temperature) {
             if (temperature < 1) throw new IllegalArgumentException(id + ": coil temperature must be positive");
-            if (machine != Machines.ELECTRIC_BLAST_FURNACE) {
-                throw new IllegalArgumentException(id + ": coil temperature requires the Electric Blast Furnace");
+            if (!machine.hasHeatingCoils()) {
+                throw new IllegalArgumentException(id + ": coil temperature requires a machine with heating coils");
             }
             requiredCoilTemperature = temperature;
+            return this;
+        }
+
+        public Builder developmentTier(int tier) {
+            if (!machine.supportsDevelopmentTier(tier)) {
+                throw new IllegalArgumentException(id + ": development tier is unavailable on " + machine.id());
+            }
+            requiredDevelopmentTier = tier;
             return this;
         }
 
@@ -949,8 +1190,12 @@ public class Recipe {
             if (itemOutputs.isEmpty() && fluidOutputs.isEmpty()) {
                 throw new IllegalArgumentException(id + ": at least one output is required");
             }
-            if (itemInputs.isEmpty() && fluidInputs.isEmpty()) {
+            if (itemInputs.isEmpty() && fluidInputs.isEmpty() && !resourceExtraction) {
                 throw new IllegalArgumentException(id + ": at least one input is required");
+            }
+            if (resourceExtraction && (machine == Machines.NONE || voltage == Energy.VF.ULV || energyPerTick <= 0
+                    || !itemInputs.isEmpty())) {
+                throw new IllegalArgumentException(id + ": extraction requires a powered machine and no item inputs");
             }
             if (!energySet) throw new IllegalArgumentException(id + ": energy(EU/t) must be specified; use energy(0) for free recipes");
             if (!durationSet) throw new IllegalArgumentException(id + ": duration(ticks) must be specified");
@@ -968,7 +1213,7 @@ public class Recipe {
                 throw new IllegalArgumentException(id + ": recipe voltage is below its minimum material tier");
             }
             for (Tool tool : itemOutputs.keySet().stream().filter(Tool.class::isInstance)
-                    .map(Tool.class::cast).toList()) {
+                    .map(Tool.class::cast).collect(toReadOnlyList())) {
                 if (!toolOutputTiers.containsKey(tool)) {
                     throw new IllegalArgumentException(id + ": tool output " + tool.id() + " needs a result tier");
                 }
@@ -983,7 +1228,7 @@ public class Recipe {
                             long totalEnergy, long durationTicks, Map<Item, Integer> inputs,
                             Map<Item, Integer> outputs, Map<Fluid, Long> fluidInputs,
                             Map<Fluid, Long> fluidOutputs, String limitingCondition,
-                            Energy.VF operatingVoltage, int overclockLevels,
+                            Energy.VF operatingVoltage, int overclockLevels, int subTickParallelBonus,
                             AvailabilityStatus availabilityStatus) {
         public Plan {
             inputs = Map.copyOf(inputs);
@@ -993,9 +1238,14 @@ public class Recipe {
             limitingCondition = limitingCondition == null ? "" : limitingCondition;
             Objects.requireNonNull(availabilityStatus);
         }
+
+        public long requiredAmperage() {
+            return totalEnergy == 0 ? 0 : ceilDiv(ceilDiv(totalEnergy, durationTicks), operatingVoltage.getVoltage());
+        }
+
         private static Plan invalid(String reason, AvailabilityStatus status) {
             return new Plan(false, reason, null, 0, 0, 0,
-                    Map.of(), Map.of(), Map.of(), Map.of(), "", Energy.VF.ULV, 0, status);
+                    Map.of(), Map.of(), Map.of(), Map.of(), "", Energy.VF.ULV, 0, 0, status);
         }
     }
 

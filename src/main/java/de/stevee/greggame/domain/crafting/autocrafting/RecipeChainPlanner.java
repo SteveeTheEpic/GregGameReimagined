@@ -1,5 +1,7 @@
 package de.stevee.greggame.domain.crafting.autocrafting;
 
+import static de.stevee.greggame.shared.util.StreamLists.toReadOnlyList;
+
 import de.stevee.greggame.domain.crafting.Recipe;
 import de.stevee.greggame.domain.crafting.RecipeRegistry;
 import de.stevee.greggame.domain.fluid.Fluid;
@@ -27,8 +29,8 @@ public final class RecipeChainPlanner {
     public Plan validate(CraftingPattern pattern) {
         if (!pattern.isConfigured()) throw new PlanException("Pattern is not configured");
         Plan resolved = plan(pattern.getTargetItemId(), pattern.getTargetQuantity(),
-                pattern.getRecipeIds().getLast());
-        List<String> resolvedIds = resolved.steps().stream().map(Step::recipeId).toList();
+                pattern.getRecipeIds().get(pattern.getRecipeIds().size() - 1));
+        List<String> resolvedIds = resolved.steps().stream().map(Step::recipeId).collect(toReadOnlyList());
         if (!resolvedIds.equals(pattern.getRecipeIds())) {
             throw new PlanException("Stored recipe chain no longer matches the registered recipes");
         }
@@ -44,11 +46,14 @@ public final class RecipeChainPlanner {
         }
         List<Recipe> candidates = RecipeRegistry.all().stream()
                 .filter(Recipe::isProgressionUnlocked)
+                .filter(RecipeChainPlanner::developmentAvailable)
                 .filter(recipe -> recipe.getProducts().containsKey(item))
+                .filter(recipe -> !recipe.isResourceExtraction() || recipe.id().equals(preferredRecipeId))
                 .sorted(Comparator.comparing((Recipe recipe) -> recipe.getId().equals(preferredRecipeId) ? 0 : 1)
+                        .thenComparingInt(Recipe::requiredDevelopmentTier)
                         .thenComparing(recipe -> machineReady(recipe) ? 0 : 1)
                         .thenComparing(Recipe::getId, String.CASE_INSENSITIVE_ORDER))
-                .toList();
+                .collect(toReadOnlyList());
         if (candidates.isEmpty()) {
             current.baseMaterials.merge(item.name, quantity, Math::addExact);
             return current;
@@ -67,20 +72,20 @@ public final class RecipeChainPlanner {
                 Map<Item, Integer> inputs = recipe.getModifiedIngredients(machine.getModifierStats());
                 for (Map.Entry<Item, Integer> input : inputs.entrySet().stream()
                         .sorted(Map.Entry.comparingByKey(Comparator.comparing(inputItem -> inputItem.name,
-                                String.CASE_INSENSITIVE_ORDER))).toList()) {
+                                String.CASE_INSENSITIVE_ORDER))).collect(toReadOnlyList())) {
                     candidate = expand(input.getKey(), Math.multiplyExact(input.getValue(), craftCount),
                             null, depth + 1, nextAncestry, candidate);
                 }
                 for (Map.Entry<Fluid, Long> input : recipe.getFluidIngredients().entrySet().stream()
                         .sorted(Map.Entry.comparingByKey(Comparator.comparing(Fluid::id,
-                                String.CASE_INSENSITIVE_ORDER))).toList()) {
+                                String.CASE_INSENSITIVE_ORDER))).collect(toReadOnlyList())) {
                     candidate = expand(input.getKey(), Math.multiplyExact(input.getValue(), craftCount),
                             depth + 1, nextAncestry, candidate);
                 }
                 for (Map.Entry<de.stevee.greggame.domain.item.Tool, Progression.Tier> tool
                         : recipe.getRequiredTools().entrySet().stream()
                         .sorted(Map.Entry.comparingByKey(Comparator.comparing(tool -> tool.name,
-                                String.CASE_INSENSITIVE_ORDER))).toList()) {
+                                String.CASE_INSENSITIVE_ORDER))).collect(toReadOnlyList())) {
                     if (!recipe.getIngredients().containsKey(tool.getKey())) {
                         candidate = expand(tool.getKey(), 1, null, depth + 1, nextAncestry, candidate);
                     }
@@ -111,10 +116,12 @@ public final class RecipeChainPlanner {
         }
         List<Recipe> candidates = RecipeRegistry.all().stream()
                 .filter(Recipe::isProgressionUnlocked)
+                .filter(RecipeChainPlanner::developmentAvailable)
                 .filter(recipe -> recipe.getFluidProducts().containsKey(fluid))
-                .sorted(Comparator.comparing((Recipe recipe) -> machineReady(recipe) ? 0 : 1)
+                .sorted(Comparator.comparingInt(Recipe::requiredDevelopmentTier)
+                        .thenComparing(recipe -> machineReady(recipe) ? 0 : 1)
                         .thenComparing(Recipe::getId, String.CASE_INSENSITIVE_ORDER))
-                .toList();
+                .collect(toReadOnlyList());
         if (candidates.isEmpty()) {
             throw new PlanException("No registered recipe produces fluid " + fluid.id());
         }
@@ -132,20 +139,20 @@ public final class RecipeChainPlanner {
                 Map<Item, Integer> inputs = recipe.getModifiedIngredients(machine.getModifierStats());
                 for (Map.Entry<Item, Integer> input : inputs.entrySet().stream()
                         .sorted(Map.Entry.comparingByKey(Comparator.comparing(inputItem -> inputItem.name,
-                                String.CASE_INSENSITIVE_ORDER))).toList()) {
+                                String.CASE_INSENSITIVE_ORDER))).collect(toReadOnlyList())) {
                     candidate = expand(input.getKey(), Math.multiplyExact(input.getValue(), craftCount),
                             null, depth + 1, nextAncestry, candidate);
                 }
                 for (Map.Entry<Fluid, Long> input : recipe.getFluidIngredients().entrySet().stream()
                         .sorted(Map.Entry.comparingByKey(Comparator.comparing(Fluid::id,
-                                String.CASE_INSENSITIVE_ORDER))).toList()) {
+                                String.CASE_INSENSITIVE_ORDER))).collect(toReadOnlyList())) {
                     candidate = expand(input.getKey(), Math.multiplyExact(input.getValue(), craftCount),
                             depth + 1, nextAncestry, candidate);
                 }
                 for (Map.Entry<de.stevee.greggame.domain.item.Tool, Progression.Tier> tool
                         : recipe.getRequiredTools().entrySet().stream()
                         .sorted(Map.Entry.comparingByKey(Comparator.comparing(tool -> tool.name,
-                                String.CASE_INSENSITIVE_ORDER))).toList()) {
+                                String.CASE_INSENSITIVE_ORDER))).collect(toReadOnlyList())) {
                     if (!recipe.getIngredients().containsKey(tool.getKey())) {
                         candidate = expand(tool.getKey(), 1, null, depth + 1, nextAncestry, candidate);
                     }
@@ -164,6 +171,11 @@ public final class RecipeChainPlanner {
 
     private static long ceilDiv(long amount, long perCraft) {
         return (amount - 1) / perCraft + 1;
+    }
+
+    private static boolean developmentAvailable(Recipe recipe) {
+        return recipe.requiredDevelopmentTier() == 1 || recipe.machine().getOwnedInstances().stream()
+                .anyMatch(machine -> machine.getDevelopmentTier() >= recipe.requiredDevelopmentTier());
     }
 
     private static boolean machineReady(Recipe recipe) {
